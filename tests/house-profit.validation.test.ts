@@ -68,3 +68,13 @@ describe('bot policy validation', () => {
     expect(botPolicyCode('LUCKY_77')).toBe('lucky-77');
   });
 });
+
+describe('player risk reset validation', () => {
+  it('requires a reason and at least one reset flag', async () => {
+    const { playerRiskResetSchema } = await import('@/modules/game-admin/player-risk-admin');
+    const params = { user_id: 'user-1' };
+    expect(playerRiskResetSchema.safeParse({ params, body: { reason: 'support ticket' } }).success).toBe(false);
+    expect(playerRiskResetSchema.safeParse({ params, body: { reset_cooling: true } }).success).toBe(false);
+    expect(playerRiskResetSchema.safeParse({ params, body: { reset_cooling: true, reason: 'support ticket' } }).success).toBe(true);
+  });
+});
