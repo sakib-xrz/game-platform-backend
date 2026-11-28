@@ -9,6 +9,7 @@ describe('admin wallet search contract', () => {
     });
     expect(parsed.query).toEqual({
       search: 'player-10',
+      platform_app_id: '',
       page: 2,
       limit: 25,
     });
