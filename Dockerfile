@@ -22,8 +22,18 @@ COPY package.json package-lock.json ./
 # --include=dev keeps tsup/prisma available during the build stage.
 # The cache mount keeps downloaded packages between builds, so a retry or the
 # next deploy only fetches what changed.
+# npm silently skips an optional package whose download fails, which leaves out
+# the platform binaries the build needs (rollup/esbuild) and gets cached as a
+# "successful" layer. So check they load, retry the install if not, and fail
+# the step rather than cache a broken node_modules.
 RUN --mount=type=cache,target=/root/.npm \
-    npm install --include=dev --no-audit --no-fund
+    for attempt in 1 2 3; do \
+      npm install --include=dev --no-audit --no-fund \
+        && node -e "require('rollup'); require('esbuild').transformSync('')" \
+        && exit 0; \
+      echo "npm install incomplete (attempt $attempt), retrying"; sleep 15; \
+    done; \
+    exit 1
 
 # Copy build/config files
 COPY tsconfig.json vitest.config.ts prisma.config.ts ./
