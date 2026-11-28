@@ -12,7 +12,10 @@ import {
   WalletInitializationRequiredError,
   withWalletInitializationRetry,
 } from '@/modules/wallet/wallet.services';
-import { processSeamlessBetDebit } from '@/modules/platform-integration/seamless-wallet.services';
+import { processSeamlessBetDebit,
+  preDebitSeamlessBet,
+  type PrepaidSeamlessDebit,
+} from '@/modules/platform-integration/seamless-wallet.services';
 import {
   compensateFailedSeamlessBet,
   markSeamlessBetCommitted,
@@ -477,6 +480,8 @@ const placeBetTransaction = async (
   // host-wallet debit idempotencyKey is derived from it, so a retried
   // transaction re-sends the same key instead of debiting the player again.
   bet_id: string = randomUUID(),
+  // Host-wallet debit already taken outside the transaction (seamless only).
+  prepaid: PrepaidSeamlessDebit | null = null,
 ): Promise<BetResponse> => {
   const amount = BigInt(payload.amount);
   const req_hash = requestHash(payload);
@@ -655,6 +660,7 @@ const placeBetTransaction = async (
         gameCode: GREEDY_GAME_CODE,
         roundId: barrier.id,
         clientRequestId: payload.client_request_id,
+        prepaid,
       });
       debited_wallet = {
         id: debitResult.walletId,
@@ -783,10 +789,28 @@ const placeBet = async (user_id: string, payload: PlaceBetBody) => {
   }
   const bet_id = randomUUID();
   try {
+    // Seamless players: take the host debit before the transaction so no
+    // HTTP call runs while the round row is locked.
+    const prepaid = await preDebitSeamlessBet({
+      userId: user_id,
+      amount: BigInt(payload.amount),
+      betId: bet_id,
+      gameCode: GREEDY_GAME_CODE,
+      roundId: payload.round_id,
+      roundTable: 'greedy_rounds',
+      idempotencyScope: GREEDY_IDEMPOTENCY_SCOPE,
+      clientRequestId: payload.client_request_id,
+    });
     const response = await withWalletInitializationRetry(user_id, () =>
-      placeBetTransaction(user_id, payload, bet_id),
+      placeBetTransaction(user_id, payload, bet_id, prepaid),
     );
-    await markSeamlessBetCommitted(bet_id);
+    if (response.bet_id === bet_id) {
+      await markSeamlessBetCommitted(bet_id);
+    } else {
+      // Answered from an earlier identical request: this attempt's debit
+      // (if any) belongs to no bet and must be given back.
+      await compensateFailedSeamlessBet(bet_id);
+    }
     return response;
   } catch (error) {
     // The bet did not commit. If the host wallet already took the coins for

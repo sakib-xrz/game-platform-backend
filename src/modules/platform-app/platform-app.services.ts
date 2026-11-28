@@ -12,6 +12,7 @@ import {
   maskSigningSecret,
 } from '@/utils/platform-signature';
 import { SeamlessWalletClient } from '@/modules/platform-integration/seamless-wallet.client';
+import { invalidateAllUserWalletCache } from '@/modules/platform-integration/seamless-wallet.services';
 import { signPlayerToken } from '@/utils/player-token';
 
 const platformAppSelect = {
@@ -336,13 +337,22 @@ const generateTestLaunchUrl = async (
   };
 };
 
+/** Run an app mutation, then drop cached wallet contexts (mode, URL, secrets). */
+const thenInvalidateWalletCache =
+  <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+  async (...args: A): Promise<R> => {
+    const result = await fn(...args);
+    invalidateAllUserWalletCache();
+    return result;
+  };
+
 const PlatformAppService = {
   listPlatformApps,
   getPlatformApp,
   createPlatformApp,
-  updatePlatformApp,
-  deletePlatformApp,
-  regenerateSigningSecret,
+  updatePlatformApp: thenInvalidateWalletCache(updatePlatformApp),
+  deletePlatformApp: thenInvalidateWalletCache(deletePlatformApp),
+  regenerateSigningSecret: thenInvalidateWalletCache(regenerateSigningSecret),
   testWalletIntegration,
   generateTestLaunchUrl,
 };

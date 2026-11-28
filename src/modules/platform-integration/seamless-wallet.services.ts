@@ -24,11 +24,25 @@ export type UserWalletContext = {
   localUserId: string;
 };
 
-// Fast in-memory LRU-style cache for app wallet modes (1 minute TTL)
+// Small in-memory cache of each player's wallet mode / host app.
+// Bounded (oldest entries evicted first) and short-lived, and cleared when an
+// admin changes a platform app, so a secret rotation applies quickly.
+const USER_APP_CACHE_TTL_MS = 30_000;
+const USER_APP_CACHE_MAX_ENTRIES = 10_000;
 const userAppCache = new Map<
   string,
   { context: UserWalletContext; expiresAt: number }
 >();
+
+const cacheUserContext = (userId: string, context: UserWalletContext): void => {
+  userAppCache.delete(userId);
+  userAppCache.set(userId, { context, expiresAt: Date.now() + USER_APP_CACHE_TTL_MS });
+  while (userAppCache.size > USER_APP_CACHE_MAX_ENTRIES) {
+    const oldest = userAppCache.keys().next().value;
+    if (oldest === undefined) break;
+    userAppCache.delete(oldest);
+  }
+};
 
 export async function getUserWalletContext(
   userId: string,
@@ -71,7 +85,7 @@ export async function getUserWalletContext(
       isSeamless: false,
       localUserId: userId,
     };
-    userAppCache.set(userId, { context, expiresAt: Date.now() + 60000 });
+    cacheUserContext(userId, context);
     return context;
   }
 
@@ -82,12 +96,17 @@ export async function getUserWalletContext(
     localUserId: userId,
   };
 
-  userAppCache.set(userId, { context, expiresAt: Date.now() + 60000 });
+  cacheUserContext(userId, context);
   return context;
 }
 
 export function invalidateUserWalletCache(userId: string) {
   userAppCache.delete(userId);
+}
+
+/** Drop every cached wallet context (after a platform app is changed). */
+export function invalidateAllUserWalletCache() {
+  userAppCache.clear();
 }
 
 /**
@@ -100,21 +119,180 @@ export async function syncSeamlessUserBalance(userId: string): Promise<bigint> {
     return wallet.balance;
   }
 
+  const wallet = await ensureWallet(userId);
   const remoteBalance = await SeamlessWalletClient.getRemoteBalance(
     context.platformApp,
     context.externalUserId,
   );
 
-  const wallet = await ensureWallet(userId);
-  await prisma.wallet.update({
-    where: { id: wallet.id },
+  // While a debit or credit for this player is still in flight the host and
+  // local figures legitimately differ; overwriting now would lose it.
+  const in_flight = await prisma.seamlessWalletTransfer.count({
+    where: { user_id: userId, status: { in: ['pending', 'processing'] } },
+  });
+  if (in_flight > 0) return wallet.balance;
+
+  // Only overwrite if no bet/payout touched the wallet while we asked the host.
+  const updated = await prisma.wallet.updateMany({
+    where: { id: wallet.id, version: wallet.version },
     data: {
       balance: remoteBalance,
       version: { increment: 1 },
     },
   });
+  if (updated.count === 0) {
+    const current = await prisma.wallet.findUnique({ where: { id: wallet.id }, select: { balance: true } });
+    return current?.balance ?? wallet.balance;
+  }
 
   return remoteBalance;
+}
+
+/** Host debit already taken before the bet transaction started. */
+export type PrepaidSeamlessDebit = {
+  idempotencyKey: string;
+  balanceAfter?: bigint;
+  txId?: string;
+};
+
+const BET_ROUND_TABLES = new Set([
+  'greedy_rounds',
+  'greedy_classic_rounds',
+  'lucky_77_rounds',
+  'teen_patti_rounds',
+]);
+
+/**
+ * Takes the host-wallet debit for a bet BEFORE the serializable bet
+ * transaction, so no HTTP call ever runs while the transaction holds the
+ * round lock (host debit + lookup can take ~12s, the transaction times out
+ * at 10s).
+ *
+ * Returns null when no debit is needed here (local wallet, or a replay of a
+ * request that already has an idempotency record). If the bet transaction
+ * later fails, compensateFailedSeamlessBet gives the coins back.
+ */
+export async function preDebitSeamlessBet(params: {
+  userId: string;
+  amount: bigint;
+  betId: string;
+  gameCode: string;
+  roundId: string;
+  roundTable: string;
+  idempotencyScope: string;
+  clientRequestId: string;
+}): Promise<PrepaidSeamlessDebit | null> {
+  const context = await getUserWalletContext(params.userId);
+  if (!context.isSeamless || !context.platformApp || !context.externalUserId) return null;
+
+  // A retried/duplicate request is answered from its idempotency record
+  // inside the transaction; it must never take a second host debit.
+  const replay = await prisma.idempotencyRecord.findUnique({
+    where: {
+      user_id_scope_idempotency_key: {
+        user_id: params.userId,
+        scope: params.idempotencyScope,
+        idempotency_key: params.clientRequestId,
+      },
+    },
+    select: { id: true },
+  });
+  if (replay) return null;
+
+  // Cheap, lock-free check so obviously late bets are not debited and then
+  // refunded. The transaction still re-checks under the round lock.
+  if (!BET_ROUND_TABLES.has(params.roundTable)) {
+    throw new Error(`Unknown bet round table: ${params.roundTable}`);
+  }
+  const rows = await prisma.$queryRaw<Array<{ open: boolean }>>(Prisma.sql`
+    SELECT (status::text = 'betting_open' AND betting_ends_at > CURRENT_TIMESTAMP) AS open
+    FROM ${Prisma.raw(params.roundTable)}
+    WHERE id = ${params.roundId}
+  `);
+  if (!rows[0]?.open) {
+    throw new AppError(httpStatus.CONFLICT, 'Betting is closed for this round');
+  }
+
+  const idempotencyKey = seamlessKeys.betDebit(params.betId);
+  await journalSeamlessDebit({
+    idempotency_key: idempotencyKey,
+    platform_app_id: context.platformApp.id,
+    user_id: params.userId,
+    external_user_id: context.externalUserId,
+    amount: params.amount,
+    game_code: params.gameCode,
+    round_id: params.roundId,
+    bet_id: params.betId,
+  });
+
+  let debitResult: { balanceAfter?: bigint; txId?: string };
+  try {
+    debitResult = await SeamlessWalletClient.debitRemoteBet(context.platformApp, {
+      externalUserId: context.externalUserId,
+      amount: params.amount,
+      idempotencyKey,
+      gameCode: params.gameCode,
+      roundId: params.roundId,
+    });
+  } catch (error) {
+    // 400 INSUFFICIENT_BALANCE / 403 WALLET_FROZEN are definitive refusals;
+    // anything else stays pending for the reconciler.
+    if (
+      error instanceof AppError &&
+      (error.statusCode === httpStatus.BAD_REQUEST || error.statusCode === httpStatus.FORBIDDEN)
+    ) {
+      await markSeamlessDebitRejected(idempotencyKey, error.message).catch(() => undefined);
+    }
+    throw error;
+  }
+  await markSeamlessDebitHostConfirmed(idempotencyKey, debitResult);
+  return { idempotencyKey, balanceAfter: debitResult.balanceAfter, txId: debitResult.txId };
+}
+
+/** Mirror an already-confirmed host debit into the local wallet + ledger. */
+async function recordSeamlessDebitLocally(
+  tx: Prisma.TransactionClient,
+  params: { userId: string; amount: bigint; betId: string; gameId: string; gameCode: string; clientRequestId: string },
+  host_app_name: string,
+  debit: { balanceAfter?: bigint; txId?: string },
+) {
+  const wallet = await ensureWallet(params.userId, tx);
+  const balanceBefore = wallet.balance;
+  const balanceAfter =
+    debit.balanceAfter !== undefined
+      ? debit.balanceAfter
+      : balanceBefore >= params.amount
+        ? balanceBefore - params.amount
+        : 0n;
+
+  const updated = await tx.wallet.update({
+    where: { id: wallet.id },
+    data: { balance: balanceAfter, version: { increment: 1 } },
+  });
+
+  const ledger = await tx.walletLedger.create({
+    data: {
+      wallet_id: wallet.id,
+      user_id: params.userId,
+      game_id: params.gameId,
+      type: WalletLedgerType.bet_debit,
+      amount: -params.amount,
+      balance_before: balanceBefore,
+      balance_after: balanceAfter,
+      reference_type: `${params.gameCode}_bet`,
+      reference_id: params.betId,
+      idempotency_key: params.clientRequestId,
+      metadata: { seamless: true, external_tx_id: debit.txId, host_app: host_app_name },
+    },
+  });
+
+  return {
+    walletId: wallet.id,
+    balanceBefore,
+    balanceAfter,
+    version: updated.version,
+    ledgerId: ledger.id,
+  };
 }
 
 /**
@@ -131,6 +309,8 @@ export async function processSeamlessBetDebit(
     gameCode: string;
     roundId: string;
     clientRequestId: string;
+    /** Debit already taken by preDebitSeamlessBet: skip the HTTP call. */
+    prepaid?: PrepaidSeamlessDebit | null;
   },
 ): Promise<{
   walletId: string;
@@ -140,6 +320,10 @@ export async function processSeamlessBetDebit(
   ledgerId: string;
 }> {
   const context = await getUserWalletContext(params.userId);
+
+  if (context.isSeamless && context.platformApp && context.externalUserId && params.prepaid) {
+    return recordSeamlessDebitLocally(tx, params, context.platformApp.app_name, params.prepaid);
+  }
 
   if (context.isSeamless && context.platformApp && context.externalUserId) {
     // 1. Journal the debit BEFORE calling the host (own autocommit statement).
@@ -189,51 +373,8 @@ export async function processSeamlessBetDebit(
     }
     await markSeamlessDebitHostConfirmed(idempotencyKey, debitResult);
 
-    // 3. Ensure local wallet and sync balance
-    const wallet = await ensureWallet(params.userId, tx);
-    const balanceBefore = wallet.balance;
-    const balanceAfter =
-      debitResult.balanceAfter !== undefined
-        ? debitResult.balanceAfter
-        : balanceBefore >= params.amount
-          ? balanceBefore - params.amount
-          : 0n;
-
-    const updated = await tx.wallet.update({
-      where: { id: wallet.id },
-      data: {
-        balance: balanceAfter,
-        version: { increment: 1 },
-      },
-    });
-
-    const ledger = await tx.walletLedger.create({
-      data: {
-        wallet_id: wallet.id,
-        user_id: params.userId,
-        game_id: params.gameId,
-        type: WalletLedgerType.bet_debit,
-        amount: -params.amount,
-        balance_before: balanceBefore,
-        balance_after: balanceAfter,
-        reference_type: `${params.gameCode}_bet`,
-        reference_id: params.betId,
-        idempotency_key: params.clientRequestId,
-        metadata: {
-          seamless: true,
-          external_tx_id: debitResult.txId,
-          host_app: context.platformApp.app_name,
-        },
-      },
-    });
-
-    return {
-      walletId: wallet.id,
-      balanceBefore,
-      balanceAfter,
-      version: updated.version,
-      ledgerId: ledger.id,
-    };
+    // 3. Mirror into the local wallet + ledger
+    return recordSeamlessDebitLocally(tx, params, context.platformApp.app_name, debitResult);
   }
 
   // Local wallet debit
