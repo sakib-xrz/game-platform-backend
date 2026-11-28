@@ -26,7 +26,7 @@ const getConfig = catchAsync(async (req: Request, res: Response) => {
 
 const updateConfig = catchAsync(async (req: Request, res: Response) => {
   const data = await HouseProfitService.requestUpdate(gameCode(req), req.body as HouseProfitUpdateBody, requestAuditContext(req));
-  sendResponse(res, { statusCode: httpStatus.ACCEPTED, success: true, message: 'House profit change is pending approval', data });
+  sendResponse(res, { statusCode: data.status === 'applied' ? httpStatus.OK : httpStatus.ACCEPTED, success: true, message: data.status === 'applied' ? 'House profit change applied' : 'House profit change is pending approval', data });
 });
 
 const applyApproved = catchAsync(async (req: Request, res: Response) => {
@@ -41,7 +41,7 @@ const getHistory = catchAsync(async (req: Request, res: Response) => {
 
 const restore = catchAsync(async (req: Request, res: Response) => {
   const data = await HouseProfitService.requestRestore(gameCode(req), req.body, requestAuditContext(req));
-  sendResponse(res, { statusCode: httpStatus.ACCEPTED, success: true, message: 'House profit restore is pending approval', data });
+  sendResponse(res, { statusCode: data.status === 'applied' ? httpStatus.OK : httpStatus.ACCEPTED, success: true, message: data.status === 'applied' ? 'House profit change applied' : 'House profit restore is pending approval', data });
 });
 
 export default { getOverview, getLive, getConfig, updateConfig, applyApproved, getHistory, restore };

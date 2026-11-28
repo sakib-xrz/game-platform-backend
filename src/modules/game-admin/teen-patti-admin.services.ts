@@ -1,4 +1,5 @@
 import httpStatus from 'http-status';
+import { isApprovalExempt } from '@/modules/admin/admin.permissions';
 import {
   AdminRole,
   AdminAssetStatus,
@@ -224,7 +225,7 @@ const cancelCurrentRound = async (payload: CancelRoundBody, context: AdminAuditC
     const policy = await tx.adminPolicy.findUnique({ where: { code: 'default' } });
     const threshold = policy?.wallet_adjustment_threshold ?? 10000n;
     const exposure_amount = exposure._sum.amount ?? 0n;
-    if (!payload.approval_id && exposure_amount >= threshold) {
+    if (!payload.approval_id && !isApprovalExempt(context.actor_role) && exposure_amount >= threshold) {
       if (!context.admin_user_id || !context.idempotency_key) throw new AppError(httpStatus.UNAUTHORIZED, 'Authenticated admin and Idempotency-Key are required');
       const policy_expiry = new Date(Date.now() + (policy?.approval_expiry_minutes ?? 1440) * 60_000);
       const lifecycle_base = round.betting_ends_at ?? round.locked_at ?? new Date();
@@ -275,6 +276,15 @@ const requestPublishConfig = async (config_id: string, context: AdminAuditContex
     if (!target) throw new AppError(httpStatus.NOT_FOUND, 'Config version not found');
     if (target.status !== ConfigVersionStatus.draft) throw new AppError(httpStatus.CONFLICT, 'Only draft configs can be submitted for approval');
     assertTeenPattiConfigPublishable(target);
+    // Super admins publish immediately; everyone else needs a second admin.
+    if (isApprovalExempt(context.actor_role)) {
+      const now = new Date();
+      await tx.teenPattiConfigVersion.updateMany({ where: { game_id: game.id, status: ConfigVersionStatus.published }, data: { status: ConfigVersionStatus.retired, retired_at: now } });
+      await tx.teenPattiConfigVersion.update({ where: { id: target.id }, data: { status: ConfigVersionStatus.published, published_at: now } });
+      await tx.teenPattiRuntimeState.update({ where: { game_id: game.id }, data: { active_config_version_id: target.id, revision: { increment: 1 } } });
+      await writeAdminAudit(tx, { ...context, outcome: 'success' }, { action: 'teen_patti.config.published', entity_type: 'teen_patti_config_version', entity_id: target.id, new_values: { version: target.version, approval: 'not_required_super_admin' } });
+      return { status: 'published' as const, config_id: target.id, version: target.version };
+    }
     const approval = await createPendingApproval({ admin_user_id, action_type: 'teen_patti.config.publish', target_type: 'teen_patti_config_version', target_id: target.id, payload: { config_id: target.id, version: target.version }, idempotency_key }, tx);
     await tx.teenPattiConfigVersion.update({ where: { id: target.id }, data: { status: ConfigVersionStatus.review_pending } });
     await writeAdminAudit(tx, { ...context, approval_request_id: approval.id, outcome: 'success' }, { action: 'teen_patti.config.submitted_for_approval', entity_type: 'teen_patti_config_version', entity_id: target.id, new_values: { version: target.version, approval_id: approval.id } });

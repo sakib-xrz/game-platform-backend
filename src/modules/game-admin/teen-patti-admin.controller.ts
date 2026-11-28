@@ -29,7 +29,7 @@ const publishConfig = catchAsync(async (req: Request, res: Response) => {
     throw new AppError(httpStatus.BAD_REQUEST, 'Admin identity and Idempotency-Key are required');
   }
   const data = await TeenPattiAdminService.requestPublishConfig(String(req.params.config_id), requestAuditContext(req));
-  sendResponse(res, { statusCode: httpStatus.ACCEPTED, success: true, message: 'Config publish is pending approval', data });
+  sendResponse(res, { statusCode: data.status === 'published' ? httpStatus.OK : httpStatus.ACCEPTED, success: true, message: data.status === 'published' ? 'Config published' : 'Config publish is pending approval', data });
 });
 const requestPublishConfig = catchAsync(async (req: Request, res: Response) => {
   const admin_id = actorId(req);
@@ -38,7 +38,7 @@ const requestPublishConfig = catchAsync(async (req: Request, res: Response) => {
     throw new AppError(httpStatus.BAD_REQUEST, 'Admin identity and Idempotency-Key are required');
   }
   const data = await TeenPattiAdminService.requestPublishConfig(String(req.params.config_id), requestAuditContext(req));
-  sendResponse(res, { statusCode: httpStatus.ACCEPTED, success: true, message: 'Config publish is pending approval', data });
+  sendResponse(res, { statusCode: data.status === 'published' ? httpStatus.OK : httpStatus.ACCEPTED, success: true, message: data.status === 'published' ? 'Config published' : 'Config publish is pending approval', data });
 });
 const publishApprovedConfig = catchAsync(async (req: Request, res: Response) => {
   const admin_id = actorId(req);

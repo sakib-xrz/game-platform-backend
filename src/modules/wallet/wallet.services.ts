@@ -1,4 +1,5 @@
 import httpStatus from 'http-status';
+import { isApprovalExempt } from '@/modules/admin/admin.permissions';
 import { randomUUID } from 'node:crypto';
 import { AdminApprovalStatus, AuditActorType, Prisma, WalletLedgerType } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
@@ -200,7 +201,7 @@ const adminAdjustWallet = async (payload: AdminAdjustWalletBody, context: AdminA
     if (!wallet) throw new AppError(httpStatus.NOT_FOUND, 'Player wallet not found for user ID');
     const policy = await tx.adminPolicy.findUnique({ where: { code: 'default' } });
     const threshold = policy?.wallet_adjustment_threshold ?? 10000n;
-    if (!payload.approval_id && (amount < 0n ? -amount : amount) >= threshold) {
+    if (!payload.approval_id && !isApprovalExempt(context.actor_role) && (amount < 0n ? -amount : amount) >= threshold) {
       if (!context.admin_user_id || !context.idempotency_key) throw new AppError(httpStatus.UNAUTHORIZED, 'Authenticated admin and Idempotency-Key are required');
       const approval = await createPendingApproval({ admin_user_id: context.admin_user_id, action_type: 'wallet.adjust', target_type: 'wallet', target_id: wallet.id, payload: { user_id: payload.user_id, direction: amount > 0n ? 'credit' : 'debit', amount: unsigned_amount.toString(), reason: payload.reason, ticket_reference: payload.ticket_reference ?? null }, idempotency_key: context.idempotency_key }, tx);
       await tx.auditLog.create({ data: { actor_type: AuditActorType.admin, actor_id: context.admin_user_id, admin_user_id: context.admin_user_id, actor_role: context.actor_role, outcome: 'success', action: 'wallet.adjustment.submitted_for_approval', entity_type: 'wallet', entity_id: wallet.id, approval_request_id: approval.id, request_id: context.request_id, ip_address: context.ip_address, user_agent: context.user_agent, new_values: { user_id: payload.user_id, amount: payload.amount, reason: payload.reason } } });

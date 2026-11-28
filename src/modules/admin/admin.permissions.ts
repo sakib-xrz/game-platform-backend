@@ -26,23 +26,6 @@ export const ADMIN_PERMISSIONS = [
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
 
-const PLATFORM_SUPER_ADMIN_PERMISSIONS = [
-  'dashboard.read',
-  'admin.manage',
-  'approval.read',
-  'approval.decide',
-  'audit.read',
-  'game.read',
-  'game.runtime.control',
-  'house_profit.manage',
-  'wallet.read',
-  'wallet.adjust.create',
-  'wallet.adjust.approve',
-  'platform.app.read',
-  'platform.app.manage',
-  'platform.user.read',
-] as const satisfies readonly AdminPermission[];
-
 const GAME_OPERATOR_PERMISSIONS = [
   'dashboard.read',
   'approval.read',
@@ -60,7 +43,8 @@ const GAME_OPERATOR_PERMISSIONS = [
 
 const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
   [AdminRole.dev_super_admin]: ADMIN_PERMISSIONS,
-  [AdminRole.super_admin]: PLATFORM_SUPER_ADMIN_PERMISSIONS,
+  // Super admins can do everything a dev super admin can.
+  [AdminRole.super_admin]: ADMIN_PERMISSIONS,
   [AdminRole.game_operator]: GAME_OPERATOR_PERMISSIONS,
   [AdminRole.finance_operator]: [
     'approval.read',
@@ -98,7 +82,15 @@ export const permissionsForRole = (role: AdminRole): readonly AdminPermission[] 
   ROLE_PERMISSIONS[role];
 
 export const canManageGameAvailability = (role?: AdminRole): boolean =>
-  role === AdminRole.dev_super_admin || role === AdminRole.game_operator;
+  role === AdminRole.dev_super_admin || role === AdminRole.super_admin || role === AdminRole.game_operator;
 
 export const canViewGameEntropy = (role?: AdminRole): boolean =>
   role === AdminRole.dev_super_admin || role === AdminRole.auditor;
+
+/**
+ * Roles whose actions take effect immediately: no second-admin approval for
+ * config publish, round cancel, wallet adjustments or house profit changes.
+ * Every action is still written to the audit log.
+ */
+export const isApprovalExempt = (role?: AdminRole | null): boolean =>
+  role === AdminRole.dev_super_admin || role === AdminRole.super_admin;

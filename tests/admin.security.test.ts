@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AdminRole } from '@/generated/prisma/client';
 import { hashAdminPassword, verifyAdminPassword, createSessionToken, hashSessionToken } from '@/modules/admin/admin.crypto';
-import { hasAdminPermission } from '@/modules/admin/admin.permissions';
+import { hasAdminPermission, isApprovalExempt } from '@/modules/admin/admin.permissions';
 import { canAdminApprove, verifyApprovalPayloadHash } from '@/modules/admin/admin-approval.services';
 import { loginSchema, updatePolicySchema } from '@/modules/admin/admin.validation';
 import { canonicalJson, sha256, stableRequestHash } from '@/utils/hash';
@@ -32,7 +32,9 @@ describe('admin security primitives', () => {
     expect(hasAdminPermission(AdminRole.dev_super_admin, 'admin.manage')).toBe(true);
     expect(hasAdminPermission(AdminRole.dev_super_admin, 'game.config.publish')).toBe(true);
     expect(hasAdminPermission(AdminRole.super_admin, 'admin.manage')).toBe(true);
-    expect(hasAdminPermission(AdminRole.super_admin, 'game.config.publish')).toBe(false);
+    // Super admins have every permission (owner decision, 2026-11-28).
+    expect(hasAdminPermission(AdminRole.super_admin, 'game.config.publish')).toBe(true);
+    expect(hasAdminPermission(AdminRole.super_admin, 'round.cancel')).toBe(true);
     expect(hasAdminPermission(AdminRole.super_admin, 'platform.app.manage')).toBe(true);
     expect(hasAdminPermission(AdminRole.game_operator, 'game.runtime.control')).toBe(true);
     expect(hasAdminPermission(AdminRole.game_operator, 'wallet.adjust.create')).toBe(false);
@@ -51,10 +53,18 @@ describe('admin security primitives', () => {
     expect(canAdminApprove('greedy.config.publish', AdminRole.game_operator, 'requester', 'game')).toBe(true);
     expect(canAdminApprove('greedy.config.publish', AdminRole.finance_operator, 'requester', 'finance')).toBe(false);
     expect(canAdminApprove('greedy.config.publish', AdminRole.dev_super_admin, 'same', 'same')).toBe(false);
-    expect(canAdminApprove('greedy.config.publish', AdminRole.super_admin, 'requester', 'finance')).toBe(false);
+    expect(canAdminApprove('greedy.config.publish', AdminRole.super_admin, 'requester', 'super')).toBe(true);
     expect(canAdminApprove('teen_patti.config.publish', AdminRole.game_operator, 'requester', 'game')).toBe(true);
     expect(canAdminApprove('teen_patti.config.publish', AdminRole.finance_operator, 'requester', 'finance')).toBe(false);
     expect(canAdminApprove('teen_patti.round.cancel', AdminRole.game_operator, 'requester', 'ops')).toBe(true);
+  });
+
+  it('lets only super admins skip second-admin approval', () => {
+    expect(isApprovalExempt(AdminRole.dev_super_admin)).toBe(true);
+    expect(isApprovalExempt(AdminRole.super_admin)).toBe(true);
+    expect(isApprovalExempt(AdminRole.game_operator)).toBe(false);
+    expect(isApprovalExempt(AdminRole.finance_operator)).toBe(false);
+    expect(isApprovalExempt(undefined)).toBe(false);
   });
 
   it('rejects tampered approval payloads', () => {

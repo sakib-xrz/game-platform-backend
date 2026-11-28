@@ -9,6 +9,7 @@ import {
   verifyApprovalPayloadHash,
 } from '@/modules/admin/admin-approval.services';
 import { writeAdminAudit, type AdminAuditContext } from '@/modules/admin/admin.services';
+import { isApprovalExempt } from '@/modules/admin/admin.permissions';
 import {
   ALL_GAMES_CODE,
   DEFAULT_HOUSE_PROFIT_CONFIG,
@@ -145,6 +146,12 @@ const submitForApproval = async (
     ...(input.restored_from_audit_id ? { restored_from_audit_id: input.restored_from_audit_id } : {}),
   };
 
+  // Super admins: the change takes effect immediately (still audit-logged).
+  if (isApprovalExempt(context.actor_role)) {
+    await prisma.$transaction((tx) => writeHouseProfitChange(tx, payload, context));
+    return { status: 'applied' as const, ...(await getEffectiveConfig(game_code)) };
+  }
+
   return prisma.$transaction(async (tx) => {
     const approval = await createPendingApproval(
       {
@@ -180,6 +187,47 @@ const submitForApproval = async (
 const requestUpdate = (game_code: HouseProfitGameCode, body: HouseProfitUpdateBody, context: AdminAuditContext) =>
   submitForApproval(game_code, body, context);
 
+/** Write a validated change and record it in the audit log (shared by approved and direct changes). */
+const writeHouseProfitChange = async (
+  tx: Prisma.TransactionClient,
+  payload: ApprovalPayload,
+  context: AdminAuditContext,
+  approval_id?: string,
+) => {
+  const row = await tx.gameHouseProfitConfig.findUnique({ where: { game_code: payload.game_code } });
+  const row_updated_at = row?.updated_at?.toISOString() ?? null;
+  if (row_updated_at !== payload.previous_updated_at) {
+    throw new AppError(httpStatus.CONFLICT, 'House profit config changed after this request was made; submit a new request');
+  }
+
+  let new_values: Prisma.InputJsonValue;
+  if (payload.reset_to_default) {
+    if (row) await tx.gameHouseProfitConfig.delete({ where: { game_code: payload.game_code } });
+    new_values = { reset_to_default: true };
+  } else {
+    const next = houseProfitConfigSchema.parse(payload.config);
+    await tx.gameHouseProfitConfig.upsert({
+      where: { game_code: payload.game_code },
+      create: { game_code: payload.game_code, ...next },
+      update: next,
+    });
+    new_values = toJsonConfig(next);
+  }
+
+  if (approval_id) await markApprovalApplied(tx, approval_id, context);
+  await writeAdminAudit(
+    tx,
+    { ...context, ...(approval_id ? { approval_request_id: approval_id } : {}), outcome: 'success' },
+    {
+      action: 'house_profit.config.updated',
+      entity_type: AUDIT_ENTITY,
+      entity_id: payload.game_code,
+      old_values: { ...payload.previous, inherited: !row && payload.game_code !== 'default' },
+      new_values: approval_id ? new_values : { ...(new_values as Prisma.JsonObject), approval: 'not_required_super_admin', reason: payload.reason },
+    },
+  );
+};
+
 const applyApproved = async (approval_id: string, context: AdminAuditContext) => {
   const admin_user_id = context.admin_user_id;
   if (!admin_user_id) throw new AppError(httpStatus.UNAUTHORIZED, 'Admin identity is required');
@@ -198,38 +246,7 @@ const applyApproved = async (approval_id: string, context: AdminAuditContext) =>
     verifyApprovalPayloadHash(approval.payload, approval.payload_hash);
     const payload = approval.payload as unknown as ApprovalPayload;
 
-    const row = await tx.gameHouseProfitConfig.findUnique({ where: { game_code: payload.game_code } });
-    const row_updated_at = row?.updated_at?.toISOString() ?? null;
-    if (row_updated_at !== payload.previous_updated_at) {
-      throw new AppError(httpStatus.CONFLICT, 'House profit config changed after this request was made; submit a new request');
-    }
-
-    let new_values: Prisma.InputJsonValue;
-    if (payload.reset_to_default) {
-      if (row) await tx.gameHouseProfitConfig.delete({ where: { game_code: payload.game_code } });
-      new_values = { reset_to_default: true };
-    } else {
-      const next = houseProfitConfigSchema.parse(payload.config);
-      await tx.gameHouseProfitConfig.upsert({
-        where: { game_code: payload.game_code },
-        create: { game_code: payload.game_code, ...next },
-        update: next,
-      });
-      new_values = toJsonConfig(next);
-    }
-
-    await markApprovalApplied(tx, approval.id, context);
-    await writeAdminAudit(
-      tx,
-      { ...context, approval_request_id: approval.id, outcome: 'success' },
-      {
-        action: 'house_profit.config.updated',
-        entity_type: AUDIT_ENTITY,
-        entity_id: payload.game_code,
-        old_values: { ...payload.previous, inherited: !row && payload.game_code !== 'default' },
-        new_values,
-      },
-    );
+    await writeHouseProfitChange(tx, payload, context, approval.id);
     return { game_code: payload.game_code, applied: true };
   }).then(async (result) => ({ ...result, ...(await getEffectiveConfig(result.game_code)) }));
 };

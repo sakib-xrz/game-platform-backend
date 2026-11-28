@@ -12,7 +12,7 @@ const approvalPayloadHash = (payload: Prisma.JsonValue): string => sha256(canoni
 
 export const approvalEligibleRoles = (action_type: string): AdminRole[] => {
   if (action_type.startsWith('wallet.')) return [AdminRole.dev_super_admin, AdminRole.super_admin, AdminRole.finance_operator];
-  if (action_type.startsWith('greedy.') || action_type.startsWith('teen_patti.') || action_type.startsWith('lucky_77.') || action_type.startsWith('greedy_classic.') || action_type.startsWith('game.')) return [AdminRole.dev_super_admin, AdminRole.game_operator];
+  if (action_type.startsWith('greedy.') || action_type.startsWith('teen_patti.') || action_type.startsWith('lucky_77.') || action_type.startsWith('greedy_classic.') || action_type.startsWith('game.')) return [AdminRole.dev_super_admin, AdminRole.super_admin, AdminRole.game_operator];
   return [AdminRole.dev_super_admin, AdminRole.super_admin];
 };
 
