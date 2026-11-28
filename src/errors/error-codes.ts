@@ -78,6 +78,9 @@ export const ERROR_CODES = [
   'APP_DUPLICATE',
   'APP_NOT_FOUND',
   'PLAYER_NOT_FOUND',
+  // player win targets
+  'WIN_TARGET_EXISTS',
+  'WIN_TARGET_NOT_FOUND',
   // data purge
   'PURGE_NOT_FOUND',
   'PURGE_ROUND_RUNNING',
@@ -190,6 +193,8 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
 
   [/^(Alert is no longer open|Alert is already resolved)$/, 'ALERT_ALREADY_HANDLED'],
 
+  [/^This player already has a running win target$/, 'WIN_TARGET_EXISTS'],
+  [/^Win target not found or already ended$/, 'WIN_TARGET_NOT_FOUND'],
   [/^No round or bet exists with this ID$/, 'PURGE_NOT_FOUND'],
   [/^This round is still running; only finished rounds can be deleted$/, 'PURGE_ROUND_RUNNING'],
   [/^Dashboard totals have not reached this round yet/, 'PURGE_TOO_RECENT'],

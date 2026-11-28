@@ -74,7 +74,6 @@ enum TeenPattiRoundStatus {
   @@map("teen_patti_round_status")
 }
 
-
 enum Lucky77RuntimeStatus {
   stopped
   running
@@ -122,7 +121,6 @@ enum GreedyClassicRoundStatus {
 
   @@map("greedy_classic_round_status")
 }
-
 
 enum WalletLedgerType {
   bet_debit
@@ -271,17 +269,17 @@ model Wallet {
   created_at  DateTime @default(now())
   updated_at  DateTime @updatedAt
 
-  currency Currency       @relation(fields: [currency_id], references: [id], onDelete: Restrict)
-  ledger   WalletLedger[]
-  bets     GreedyBet[]
-  payouts  GreedyUserPayout[]
-  refunds  GreedyUserRefund[]
-  teen_patti_bets    TeenPattiBet[]
-  teen_patti_payouts TeenPattiUserPayout[]
-  teen_patti_refunds TeenPattiUserRefund[]
-  lucky_77_bets    Lucky77Bet[]
-  lucky_77_payouts Lucky77UserPayout[]
-  lucky_77_refunds Lucky77UserRefund[]
+  currency               Currency                  @relation(fields: [currency_id], references: [id], onDelete: Restrict)
+  ledger                 WalletLedger[]
+  bets                   GreedyBet[]
+  payouts                GreedyUserPayout[]
+  refunds                GreedyUserRefund[]
+  teen_patti_bets        TeenPattiBet[]
+  teen_patti_payouts     TeenPattiUserPayout[]
+  teen_patti_refunds     TeenPattiUserRefund[]
+  lucky_77_bets          Lucky77Bet[]
+  lucky_77_payouts       Lucky77UserPayout[]
+  lucky_77_refunds       Lucky77UserRefund[]
   greedy_classic_bets    GreedyClassicBet[]
   greedy_classic_payouts GreedyClassicUserPayout[]
   greedy_classic_refunds GreedyClassicUserRefund[]
@@ -292,36 +290,36 @@ model Wallet {
 }
 
 model WalletLedger {
-  id               String           @id @default(cuid())
-  wallet_id        String
-  user_id          String
-  game_id          String?
-  type             WalletLedgerType
-  amount           BigInt
-  balance_before   BigInt
-  balance_after    BigInt
-  reference_type   String?
-  reference_id     String?
-  idempotency_key  String?
-  metadata         Json?
-  created_at       DateTime         @default(now())
+  id              String           @id @default(cuid())
+  wallet_id       String
+  user_id         String
+  game_id         String?
+  type            WalletLedgerType
+  amount          BigInt
+  balance_before  BigInt
+  balance_after   BigInt
+  reference_type  String?
+  reference_id    String?
+  idempotency_key String?
+  metadata        Json?
+  created_at      DateTime         @default(now())
 
   wallet Wallet @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
   game   Game?  @relation(fields: [game_id], references: [id], onDelete: Restrict)
 
-  debit_bet GreedyBet?        @relation("bet_debit_ledger")
-  payout    GreedyUserPayout? @relation("payout_ledger")
-  refund    GreedyUserRefund? @relation("refund_ledger")
-  teen_patti_debit_bet TeenPattiBet?        @relation("teen_patti_bet_debit_ledger")
-  teen_patti_payout    TeenPattiUserPayout? @relation("teen_patti_payout_ledger")
-  teen_patti_refund    TeenPattiUserRefund? @relation("teen_patti_refund_ledger")
-  lucky_77_debit_bet Lucky77Bet?        @relation("lucky_77_bet_debit_ledger")
-  lucky_77_payout    Lucky77UserPayout? @relation("lucky_77_payout_ledger")
-  lucky_77_refund    Lucky77UserRefund? @relation("lucky_77_refund_ledger")
-  greedy_classic_debit_bet GreedyClassicBet?        @relation("greedy_classic_bet_debit_ledger")
-  greedy_classic_payout    GreedyClassicUserPayout? @relation("greedy_classic_payout_ledger")
-  greedy_classic_refund    GreedyClassicUserRefund? @relation("greedy_classic_refund_ledger")
-  platform_coin_deposits   PlatformCoinDeposit[]
+  debit_bet                 GreedyBet?               @relation("bet_debit_ledger")
+  payout                    GreedyUserPayout?        @relation("payout_ledger")
+  refund                    GreedyUserRefund?        @relation("refund_ledger")
+  teen_patti_debit_bet      TeenPattiBet?            @relation("teen_patti_bet_debit_ledger")
+  teen_patti_payout         TeenPattiUserPayout?     @relation("teen_patti_payout_ledger")
+  teen_patti_refund         TeenPattiUserRefund?     @relation("teen_patti_refund_ledger")
+  lucky_77_debit_bet        Lucky77Bet?              @relation("lucky_77_bet_debit_ledger")
+  lucky_77_payout           Lucky77UserPayout?       @relation("lucky_77_payout_ledger")
+  lucky_77_refund           Lucky77UserRefund?       @relation("lucky_77_refund_ledger")
+  greedy_classic_debit_bet  GreedyClassicBet?        @relation("greedy_classic_bet_debit_ledger")
+  greedy_classic_payout     GreedyClassicUserPayout? @relation("greedy_classic_payout_ledger")
+  greedy_classic_refund     GreedyClassicUserRefund? @relation("greedy_classic_refund_ledger")
+  platform_coin_deposits    PlatformCoinDeposit[]
   platform_coin_withdrawals PlatformCoinWithdrawal[]
 
   @@index([wallet_id, created_at])
@@ -340,19 +338,19 @@ model Game {
   created_at DateTime   @default(now())
   updated_at DateTime   @updatedAt
 
-  wallet_ledger          WalletLedger[]
-  greedy_runtime_state   GreedyRuntimeState?
-  greedy_config_versions GreedyConfigVersion[]
-  greedy_rounds          GreedyRound[]
-  greedy_bets            GreedyBet[]
-  teen_patti_runtime_state   TeenPattiRuntimeState?
-  teen_patti_config_versions TeenPattiConfigVersion[]
-  teen_patti_rounds          TeenPattiRound[]
-  teen_patti_bets            TeenPattiBet[]
-  lucky_77_runtime_state   Lucky77RuntimeState?
-  lucky_77_config_versions Lucky77ConfigVersion[]
-  lucky_77_rounds          Lucky77Round[]
-  lucky_77_bets            Lucky77Bet[]
+  wallet_ledger                  WalletLedger[]
+  greedy_runtime_state           GreedyRuntimeState?
+  greedy_config_versions         GreedyConfigVersion[]
+  greedy_rounds                  GreedyRound[]
+  greedy_bets                    GreedyBet[]
+  teen_patti_runtime_state       TeenPattiRuntimeState?
+  teen_patti_config_versions     TeenPattiConfigVersion[]
+  teen_patti_rounds              TeenPattiRound[]
+  teen_patti_bets                TeenPattiBet[]
+  lucky_77_runtime_state         Lucky77RuntimeState?
+  lucky_77_config_versions       Lucky77ConfigVersion[]
+  lucky_77_rounds                Lucky77Round[]
+  lucky_77_bets                  Lucky77Bet[]
   greedy_classic_runtime_state   GreedyClassicRuntimeState?
   greedy_classic_config_versions GreedyClassicConfigVersion[]
   greedy_classic_rounds          GreedyClassicRound[]
@@ -380,36 +378,35 @@ model GreedyRuntimeState {
 }
 
 model GreedyConfigVersion {
-  id                     String              @id @default(cuid())
-  game_id                String
-  version                Int
-  status                 ConfigVersionStatus @default(draft)
-  betting_duration_ms    Int
-  lock_duration_ms       Int
-  drawing_duration_ms    Int
-  result_duration_ms     Int
-  min_bet                BigInt
-  max_single_bet         BigInt
-  max_round_bet          BigInt
-  created_by             String?
-  notes                  String?
-  created_at             DateTime            @default(now())
-  updated_at             DateTime            @updatedAt
-  published_at           DateTime?
-  retired_at             DateTime?
+  id                  String              @id @default(cuid())
+  game_id             String
+  version             Int
+  status              ConfigVersionStatus @default(draft)
+  betting_duration_ms Int
+  lock_duration_ms    Int
+  drawing_duration_ms Int
+  result_duration_ms  Int
+  min_bet             BigInt
+  max_single_bet      BigInt
+  max_round_bet       BigInt
+  created_by          String?
+  notes               String?
+  created_at          DateTime            @default(now())
+  updated_at          DateTime            @updatedAt
+  published_at        DateTime?
+  retired_at          DateTime?
 
-  game                   Game                 @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  options                GreedyOptionVersion[]
-  chip_values            GreedyChipValueVersion[]
-  rounds                 GreedyRound[]
-  results                GreedyRoundResult[]
-  active_runtime_states  GreedyRuntimeState[] @relation("runtime_active_config")
+  game                  Game                     @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  options               GreedyOptionVersion[]
+  chip_values           GreedyChipValueVersion[]
+  rounds                GreedyRound[]
+  results               GreedyRoundResult[]
+  active_runtime_states GreedyRuntimeState[]     @relation("runtime_active_config")
 
   @@unique([game_id, version])
   @@index([game_id, status])
   @@map("greedy_config_versions")
 }
-
 
 model GreedyChipValueVersion {
   id                String   @id @default(cuid())
@@ -428,22 +425,22 @@ model GreedyChipValueVersion {
 }
 
 model GreedyOptionVersion {
-  id                    String   @id @default(cuid())
-  config_version_id     String
-  code                  String
-  name                  String
-  image_url             String?
-  asset_id              String?
-  display_order         Int
-  payout_numerator      BigInt
-  payout_denominator    BigInt   @default(1)
-  probability_weight    BigInt
-  is_enabled            Boolean  @default(true)
-  created_at            DateTime @default(now())
+  id                 String   @id @default(cuid())
+  config_version_id  String
+  code               String
+  name               String
+  image_url          String?
+  asset_id           String?
+  display_order      Int
+  payout_numerator   BigInt
+  payout_denominator BigInt   @default(1)
+  probability_weight BigInt
+  is_enabled         Boolean  @default(true)
+  created_at         DateTime @default(now())
 
-  config_version GreedyConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
-  asset          AdminAsset?          @relation(fields: [asset_id], references: [id], onDelete: Restrict)
-  bets           GreedyBet[]
+  config_version  GreedyConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  asset           AdminAsset?         @relation(fields: [asset_id], references: [id], onDelete: Restrict)
+  bets            GreedyBet[]
   winning_results GreedyRoundResult[] @relation("winning_option")
 
   @@unique([config_version_id, code])
@@ -472,14 +469,14 @@ model GreedyRound {
   created_at            DateTime          @default(now())
   updated_at            DateTime          @updatedAt
 
-  game           Game                @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  config_version GreedyConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
-  result         GreedyRoundResult?
-  bets           GreedyBet[]
-  settlements    GreedyBetSettlement[]
-  payouts        GreedyUserPayout[]
-  refunds        GreedyUserRefund[]
-  runtime_current GreedyRuntimeState? @relation("runtime_current_round")
+  game            Game                  @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  config_version  GreedyConfigVersion   @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  result          GreedyRoundResult?
+  bets            GreedyBet[]
+  settlements     GreedyBetSettlement[]
+  payouts         GreedyUserPayout[]
+  refunds         GreedyUserRefund[]
+  runtime_current GreedyRuntimeState?   @relation("runtime_current_round")
 
   @@unique([game_id, round_number])
   @@index([game_id, status])
@@ -489,19 +486,19 @@ model GreedyRound {
 }
 
 model GreedyRoundResult {
-  id                        String   @id @default(cuid())
-  round_id                  String   @unique
+  id                        String    @id @default(cuid())
+  round_id                  String    @unique
   winning_option_version_id String
   algorithm_version         String
   config_version_id         String
   entropy_digest            String
   audit_hash                String
-  generated_at              DateTime @default(now())
+  generated_at              DateTime  @default(now())
   revealed_at               DateTime?
 
-  round          GreedyRound         @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  winning_option GreedyOptionVersion @relation("winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
-  config_version GreedyConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  round          GreedyRound           @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  winning_option GreedyOptionVersion   @relation("winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
+  config_version GreedyConfigVersion   @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
   settlements    GreedyBetSettlement[]
 
   @@index([generated_at])
@@ -509,26 +506,26 @@ model GreedyRoundResult {
 }
 
 model GreedyBet {
-  id                      String   @id @default(cuid())
-  game_id                 String
-  round_id                String
-  user_id                 String
-  wallet_id               String?
-  option_version_id       String
-  amount                  BigInt
-  payout_numerator        BigInt
-  payout_denominator      BigInt
-  client_request_id       String
-  wallet_debit_ledger_id  String?  @unique
-  accepted_at             DateTime @default(now())
-  created_at              DateTime @default(now())
+  id                     String   @id @default(cuid())
+  game_id                String
+  round_id               String
+  user_id                String
+  wallet_id              String?
+  option_version_id      String
+  amount                 BigInt
+  payout_numerator       BigInt
+  payout_denominator     BigInt
+  client_request_id      String
+  wallet_debit_ledger_id String?  @unique
+  accepted_at            DateTime @default(now())
+  created_at             DateTime @default(now())
 
-  game          Game                @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  round         GreedyRound         @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  wallet        Wallet?             @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
-  option        GreedyOptionVersion @relation(fields: [option_version_id], references: [id], onDelete: Restrict)
-  debit_ledger  WalletLedger?       @relation("bet_debit_ledger", fields: [wallet_debit_ledger_id], references: [id], onDelete: Restrict)
-  settlement    GreedyBetSettlement?
+  game         Game                 @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  round        GreedyRound          @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  wallet       Wallet?              @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  option       GreedyOptionVersion  @relation(fields: [option_version_id], references: [id], onDelete: Restrict)
+  debit_ledger WalletLedger?        @relation("bet_debit_ledger", fields: [wallet_debit_ledger_id], references: [id], onDelete: Restrict)
+  settlement   GreedyBetSettlement?
 
   @@unique([user_id, client_request_id])
   @@index([round_id, user_id])
@@ -547,8 +544,8 @@ model GreedyBetSettlement {
   payout_amount BigInt            @default(0)
   settled_at    DateTime          @default(now())
 
-  round  GreedyRound       @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  bet    GreedyBet         @relation(fields: [bet_id], references: [id], onDelete: Restrict)
+  round  GreedyRound        @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  bet    GreedyBet          @relation(fields: [bet_id], references: [id], onDelete: Restrict)
   result GreedyRoundResult? @relation(fields: [result_id], references: [id], onDelete: Restrict)
 
   @@index([round_id, outcome])
@@ -556,18 +553,18 @@ model GreedyBetSettlement {
 }
 
 model GreedyUserPayout {
-  id                    String   @id @default(cuid())
-  round_id              String
-  user_id               String
-  wallet_id             String
-  winning_bet_count     Int
-  total_winning_stake   BigInt
-  total_payout          BigInt
-  wallet_ledger_id      String   @unique
-  created_at            DateTime @default(now())
+  id                  String   @id @default(cuid())
+  round_id            String
+  user_id             String
+  wallet_id           String
+  winning_bet_count   Int
+  total_winning_stake BigInt
+  total_payout        BigInt
+  wallet_ledger_id    String   @unique
+  created_at          DateTime @default(now())
 
-  round        GreedyRound  @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  wallet       Wallet       @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  round         GreedyRound  @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  wallet        Wallet       @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
   wallet_ledger WalletLedger @relation("payout_ledger", fields: [wallet_ledger_id], references: [id], onDelete: Restrict)
 
   @@unique([round_id, user_id])
@@ -596,51 +593,51 @@ model GreedyUserRefund {
 }
 
 model TeenPattiRuntimeState {
-  id                       String                @id @default(cuid())
-  game_id                  String                @unique
-  current_round_id         String?               @unique
+  id                       String                 @id @default(cuid())
+  game_id                  String                 @unique
+  current_round_id         String?                @unique
   active_config_version_id String?
   status                   TeenPattiRuntimeStatus @default(stopped)
-  last_round_number        BigInt                @default(0)
-  revision                 BigInt                @default(0)
-  updated_at               DateTime              @updatedAt
-  created_at               DateTime              @default(now())
+  last_round_number        BigInt                 @default(0)
+  revision                 BigInt                 @default(0)
+  updated_at               DateTime               @updatedAt
+  created_at               DateTime               @default(now())
 
-  game                  Game                   @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  current_round         TeenPattiRound?        @relation("teen_patti_runtime_current_round", fields: [current_round_id], references: [id], onDelete: SetNull)
+  game                  Game                    @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  current_round         TeenPattiRound?         @relation("teen_patti_runtime_current_round", fields: [current_round_id], references: [id], onDelete: SetNull)
   active_config_version TeenPattiConfigVersion? @relation("teen_patti_runtime_active_config", fields: [active_config_version_id], references: [id], onDelete: Restrict)
 
   @@map("teen_patti_runtime_state")
 }
 
 model TeenPattiConfigVersion {
-  id                     String              @id @default(cuid())
-  game_id                String
-  version                Int
-  status                 ConfigVersionStatus @default(draft)
-  betting_duration_ms    Int
-  lock_duration_ms       Int
-  drawing_duration_ms    Int
-  result_duration_ms     Int
-  min_bet                BigInt
-  max_single_bet         BigInt
-  max_round_bet          BigInt
-  rake_bps               Int
+  id                  String              @id @default(cuid())
+  game_id             String
+  version             Int
+  status              ConfigVersionStatus @default(draft)
+  betting_duration_ms Int
+  lock_duration_ms    Int
+  drawing_duration_ms Int
+  result_duration_ms  Int
+  min_bet             BigInt
+  max_single_bet      BigInt
+  max_round_bet       BigInt
+  rake_bps            Int
   /// Winner payout in basis points of stake (20000 = 2.00x).
-  winner_payout_bps      Int                 @default(20000)
-  created_by             String?
-  notes                  String?
-  created_at             DateTime            @default(now())
-  updated_at             DateTime            @updatedAt
-  published_at           DateTime?
-  retired_at             DateTime?
+  winner_payout_bps   Int                 @default(20000)
+  created_by          String?
+  notes               String?
+  created_at          DateTime            @default(now())
+  updated_at          DateTime            @updatedAt
+  published_at        DateTime?
+  retired_at          DateTime?
 
-  game                  Game                      @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  game                  Game                        @relation(fields: [game_id], references: [id], onDelete: Restrict)
   options               TeenPattiOptionVersion[]
   chip_values           TeenPattiChipValueVersion[]
   rounds                TeenPattiRound[]
   results               TeenPattiRoundResult[]
-  active_runtime_states TeenPattiRuntimeState[]   @relation("teen_patti_runtime_active_config")
+  active_runtime_states TeenPattiRuntimeState[]     @relation("teen_patti_runtime_active_config")
 
   @@unique([game_id, version])
   @@index([game_id, status])
@@ -664,15 +661,15 @@ model TeenPattiChipValueVersion {
 }
 
 model TeenPattiOptionVersion {
-  id            String   @id @default(cuid())
+  id                String   @id @default(cuid())
   config_version_id String
-  code          String
-  name          String
-  image_url     String?
-  asset_id      String?
-  display_order Int
-  is_enabled    Boolean  @default(true)
-  created_at    DateTime @default(now())
+  code              String
+  name              String
+  image_url         String?
+  asset_id          String?
+  display_order     Int
+  is_enabled        Boolean  @default(true)
+  created_at        DateTime @default(now())
 
   config_version  TeenPattiConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
   asset           AdminAsset?            @relation(fields: [asset_id], references: [id], onDelete: Restrict)
@@ -686,7 +683,7 @@ model TeenPattiOptionVersion {
 }
 
 model TeenPattiRound {
-  id                    String              @id @default(cuid())
+  id                    String               @id @default(cuid())
   game_id               String
   round_number          BigInt
   config_version_id     String
@@ -702,17 +699,17 @@ model TeenPattiRound {
   closed_at             DateTime?
   cancelled_at          DateTime?
   cancellation_reason   String?
-  created_at            DateTime            @default(now())
-  updated_at            DateTime            @updatedAt
+  created_at            DateTime             @default(now())
+  updated_at            DateTime             @updatedAt
 
-  game            Game                    @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  config_version  TeenPattiConfigVersion  @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  game            Game                     @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  config_version  TeenPattiConfigVersion   @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
   result          TeenPattiRoundResult?
   bets            TeenPattiBet[]
   settlements     TeenPattiBetSettlement[]
   payouts         TeenPattiUserPayout[]
   refunds         TeenPattiUserRefund[]
-  runtime_current TeenPattiRuntimeState?  @relation("teen_patti_runtime_current_round")
+  runtime_current TeenPattiRuntimeState?   @relation("teen_patti_runtime_current_round")
 
   @@unique([game_id, round_number])
   @@index([game_id, status])
@@ -722,8 +719,8 @@ model TeenPattiRound {
 }
 
 model TeenPattiRoundResult {
-  id                        String   @id @default(cuid())
-  round_id                  String   @unique
+  id                        String    @id @default(cuid())
+  round_id                  String    @unique
   winning_option_version_id String
   algorithm_version         String
   config_version_id         String
@@ -731,12 +728,12 @@ model TeenPattiRoundResult {
   audit_hash                String
   deal_attempt_count        Int
   hands                     Json
-  generated_at              DateTime @default(now())
+  generated_at              DateTime  @default(now())
   revealed_at               DateTime?
 
-  round          TeenPattiRound         @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  winning_option TeenPattiOptionVersion @relation("teen_patti_winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
-  config_version TeenPattiConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  round          TeenPattiRound           @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  winning_option TeenPattiOptionVersion   @relation("teen_patti_winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
+  config_version TeenPattiConfigVersion   @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
   settlements    TeenPattiBetSettlement[]
 
   @@index([generated_at])
@@ -756,11 +753,11 @@ model TeenPattiBet {
   accepted_at            DateTime @default(now())
   created_at             DateTime @default(now())
 
-  game         Game                   @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  round        TeenPattiRound         @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  wallet       Wallet?                @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
-  option       TeenPattiOptionVersion @relation(fields: [option_version_id], references: [id], onDelete: Restrict)
-  debit_ledger WalletLedger?          @relation("teen_patti_bet_debit_ledger", fields: [wallet_debit_ledger_id], references: [id], onDelete: Restrict)
+  game         Game                    @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  round        TeenPattiRound          @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  wallet       Wallet?                 @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  option       TeenPattiOptionVersion  @relation(fields: [option_version_id], references: [id], onDelete: Restrict)
+  debit_ledger WalletLedger?           @relation("teen_patti_bet_debit_ledger", fields: [wallet_debit_ledger_id], references: [id], onDelete: Restrict)
   settlement   TeenPattiBetSettlement?
 
   @@unique([user_id, client_request_id])
@@ -780,8 +777,8 @@ model TeenPattiBetSettlement {
   payout_amount BigInt            @default(0)
   settled_at    DateTime          @default(now())
 
-  round  TeenPattiRound       @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  bet    TeenPattiBet         @relation(fields: [bet_id], references: [id], onDelete: Restrict)
+  round  TeenPattiRound        @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  bet    TeenPattiBet          @relation(fields: [bet_id], references: [id], onDelete: Restrict)
   result TeenPattiRoundResult? @relation(fields: [result_id], references: [id], onDelete: Restrict)
 
   @@index([round_id, outcome])
@@ -828,17 +825,16 @@ model TeenPattiUserRefund {
   @@map("teen_patti_user_refunds")
 }
 
-
 model Lucky77RuntimeState {
-  id                       String              @id @default(cuid())
-  game_id                  String              @unique
-  current_round_id         String?             @unique
+  id                       String               @id @default(cuid())
+  game_id                  String               @unique
+  current_round_id         String?              @unique
   active_config_version_id String?
   status                   Lucky77RuntimeStatus @default(stopped)
-  last_round_number        BigInt              @default(0)
-  revision                 BigInt              @default(0)
-  updated_at               DateTime            @updatedAt
-  created_at               DateTime            @default(now())
+  last_round_number        BigInt               @default(0)
+  revision                 BigInt               @default(0)
+  updated_at               DateTime             @updatedAt
+  created_at               DateTime             @default(now())
 
   game                  Game                  @relation(fields: [game_id], references: [id], onDelete: Restrict)
   current_round         Lucky77Round?         @relation("lucky_77_runtime_current_round", fields: [current_round_id], references: [id], onDelete: SetNull)
@@ -848,30 +844,30 @@ model Lucky77RuntimeState {
 }
 
 model Lucky77ConfigVersion {
-  id                     String              @id @default(cuid())
-  game_id                String
-  version                Int
-  status                 ConfigVersionStatus @default(draft)
-  betting_duration_ms    Int
-  lock_duration_ms       Int
-  drawing_duration_ms    Int
-  result_duration_ms     Int
-  min_bet                BigInt
-  max_single_bet         BigInt
-  max_round_bet          BigInt
-  created_by             String?
-  notes                  String?
-  created_at             DateTime            @default(now())
-  updated_at             DateTime            @updatedAt
-  published_at           DateTime?
-  retired_at             DateTime?
+  id                  String              @id @default(cuid())
+  game_id             String
+  version             Int
+  status              ConfigVersionStatus @default(draft)
+  betting_duration_ms Int
+  lock_duration_ms    Int
+  drawing_duration_ms Int
+  result_duration_ms  Int
+  min_bet             BigInt
+  max_single_bet      BigInt
+  max_round_bet       BigInt
+  created_by          String?
+  notes               String?
+  created_at          DateTime            @default(now())
+  updated_at          DateTime            @updatedAt
+  published_at        DateTime?
+  retired_at          DateTime?
 
-  game                   Game                  @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  options                Lucky77OptionVersion[]
-  chip_values            Lucky77ChipValueVersion[]
-  rounds                 Lucky77Round[]
-  results                Lucky77RoundResult[]
-  active_runtime_states  Lucky77RuntimeState[] @relation("lucky_77_runtime_active_config")
+  game                  Game                      @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  options               Lucky77OptionVersion[]
+  chip_values           Lucky77ChipValueVersion[]
+  rounds                Lucky77Round[]
+  results               Lucky77RoundResult[]
+  active_runtime_states Lucky77RuntimeState[]     @relation("lucky_77_runtime_active_config")
 
   @@unique([game_id, version])
   @@index([game_id, status])
@@ -895,22 +891,22 @@ model Lucky77ChipValueVersion {
 }
 
 model Lucky77OptionVersion {
-  id                    String   @id @default(cuid())
-  config_version_id     String
-  code                  String
-  name                  String
-  image_url             String?
-  asset_id              String?
-  display_order         Int
-  payout_numerator      BigInt
-  payout_denominator    BigInt   @default(1)
-  probability_weight    BigInt
-  is_enabled            Boolean  @default(true)
-  created_at            DateTime @default(now())
+  id                 String   @id @default(cuid())
+  config_version_id  String
+  code               String
+  name               String
+  image_url          String?
+  asset_id           String?
+  display_order      Int
+  payout_numerator   BigInt
+  payout_denominator BigInt   @default(1)
+  probability_weight BigInt
+  is_enabled         Boolean  @default(true)
+  created_at         DateTime @default(now())
 
-  config_version Lucky77ConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
-  asset          AdminAsset?          @relation(fields: [asset_id], references: [id], onDelete: Restrict)
-  bets           Lucky77Bet[]
+  config_version  Lucky77ConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  asset           AdminAsset?          @relation(fields: [asset_id], references: [id], onDelete: Restrict)
+  bets            Lucky77Bet[]
   winning_results Lucky77RoundResult[] @relation("lucky_77_winning_option")
 
   @@unique([config_version_id, code])
@@ -939,14 +935,14 @@ model Lucky77Round {
   created_at            DateTime           @default(now())
   updated_at            DateTime           @updatedAt
 
-  game           Game                 @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  config_version Lucky77ConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
-  result         Lucky77RoundResult?
-  bets           Lucky77Bet[]
-  settlements    Lucky77BetSettlement[]
-  payouts        Lucky77UserPayout[]
-  refunds        Lucky77UserRefund[]
-  runtime_current Lucky77RuntimeState? @relation("lucky_77_runtime_current_round")
+  game            Game                   @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  config_version  Lucky77ConfigVersion   @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  result          Lucky77RoundResult?
+  bets            Lucky77Bet[]
+  settlements     Lucky77BetSettlement[]
+  payouts         Lucky77UserPayout[]
+  refunds         Lucky77UserRefund[]
+  runtime_current Lucky77RuntimeState?   @relation("lucky_77_runtime_current_round")
 
   @@unique([game_id, round_number])
   @@index([game_id, status])
@@ -956,20 +952,20 @@ model Lucky77Round {
 }
 
 model Lucky77RoundResult {
-  id                        String   @id @default(cuid())
-  round_id                  String   @unique
+  id                        String    @id @default(cuid())
+  round_id                  String    @unique
   winning_option_version_id String
   winning_slot_index        Int
   algorithm_version         String
   config_version_id         String
   entropy_digest            String
   audit_hash                String
-  generated_at              DateTime @default(now())
+  generated_at              DateTime  @default(now())
   revealed_at               DateTime?
 
-  round          Lucky77Round         @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  winning_option Lucky77OptionVersion @relation("lucky_77_winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
-  config_version Lucky77ConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  round          Lucky77Round           @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  winning_option Lucky77OptionVersion   @relation("lucky_77_winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
+  config_version Lucky77ConfigVersion   @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
   settlements    Lucky77BetSettlement[]
 
   @@index([generated_at])
@@ -977,26 +973,26 @@ model Lucky77RoundResult {
 }
 
 model Lucky77Bet {
-  id                      String   @id @default(cuid())
-  game_id                 String
-  round_id                String
-  user_id                 String
-  wallet_id               String?
-  option_version_id       String
-  amount                  BigInt
-  payout_numerator        BigInt
-  payout_denominator      BigInt
-  client_request_id       String
-  wallet_debit_ledger_id  String?  @unique
-  accepted_at             DateTime @default(now())
-  created_at              DateTime @default(now())
+  id                     String   @id @default(cuid())
+  game_id                String
+  round_id               String
+  user_id                String
+  wallet_id              String?
+  option_version_id      String
+  amount                 BigInt
+  payout_numerator       BigInt
+  payout_denominator     BigInt
+  client_request_id      String
+  wallet_debit_ledger_id String?  @unique
+  accepted_at            DateTime @default(now())
+  created_at             DateTime @default(now())
 
-  game          Game                 @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  round         Lucky77Round         @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  wallet        Wallet?              @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
-  option        Lucky77OptionVersion @relation(fields: [option_version_id], references: [id], onDelete: Restrict)
-  debit_ledger  WalletLedger?        @relation("lucky_77_bet_debit_ledger", fields: [wallet_debit_ledger_id], references: [id], onDelete: Restrict)
-  settlement    Lucky77BetSettlement?
+  game         Game                  @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  round        Lucky77Round          @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  wallet       Wallet?               @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  option       Lucky77OptionVersion  @relation(fields: [option_version_id], references: [id], onDelete: Restrict)
+  debit_ledger WalletLedger?         @relation("lucky_77_bet_debit_ledger", fields: [wallet_debit_ledger_id], references: [id], onDelete: Restrict)
+  settlement   Lucky77BetSettlement?
 
   @@unique([user_id, client_request_id])
   @@index([round_id, user_id])
@@ -1015,8 +1011,8 @@ model Lucky77BetSettlement {
   payout_amount BigInt            @default(0)
   settled_at    DateTime          @default(now())
 
-  round  Lucky77Round       @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  bet    Lucky77Bet         @relation(fields: [bet_id], references: [id], onDelete: Restrict)
+  round  Lucky77Round        @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  bet    Lucky77Bet          @relation(fields: [bet_id], references: [id], onDelete: Restrict)
   result Lucky77RoundResult? @relation(fields: [result_id], references: [id], onDelete: Restrict)
 
   @@index([round_id, outcome])
@@ -1024,18 +1020,18 @@ model Lucky77BetSettlement {
 }
 
 model Lucky77UserPayout {
-  id                    String   @id @default(cuid())
-  round_id              String
-  user_id               String
-  wallet_id             String
-  winning_bet_count     Int
-  total_winning_stake   BigInt
-  total_payout          BigInt
-  wallet_ledger_id      String   @unique
-  created_at            DateTime @default(now())
+  id                  String   @id @default(cuid())
+  round_id            String
+  user_id             String
+  wallet_id           String
+  winning_bet_count   Int
+  total_winning_stake BigInt
+  total_payout        BigInt
+  wallet_ledger_id    String   @unique
+  created_at          DateTime @default(now())
 
-  round        Lucky77Round  @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  wallet       Wallet        @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  round         Lucky77Round @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  wallet        Wallet       @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
   wallet_ledger WalletLedger @relation("lucky_77_payout_ledger", fields: [wallet_ledger_id], references: [id], onDelete: Restrict)
 
   @@unique([round_id, user_id])
@@ -1053,9 +1049,9 @@ model Lucky77UserRefund {
   wallet_ledger_id String   @unique
   created_at       DateTime @default(now())
 
-  round         Lucky77Round  @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  wallet        Wallet        @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
-  wallet_ledger WalletLedger  @relation("lucky_77_refund_ledger", fields: [wallet_ledger_id], references: [id], onDelete: Restrict)
+  round         Lucky77Round @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  wallet        Wallet       @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  wallet_ledger WalletLedger @relation("lucky_77_refund_ledger", fields: [wallet_ledger_id], references: [id], onDelete: Restrict)
 
   @@unique([round_id, user_id])
   @@index([user_id, created_at])
@@ -1064,17 +1060,17 @@ model Lucky77UserRefund {
 }
 
 model GreedyClassicRuntimeState {
-  id                       String                    @id @default(cuid())
-  game_id                  String                    @unique
-  current_round_id         String?                   @unique
+  id                       String                     @id @default(cuid())
+  game_id                  String                     @unique
+  current_round_id         String?                    @unique
   active_config_version_id String?
   status                   GreedyClassicRuntimeStatus @default(stopped)
-  last_round_number        BigInt                    @default(0)
-  revision                 BigInt                    @default(0)
-  updated_at               DateTime                  @updatedAt
-  created_at               DateTime                  @default(now())
+  last_round_number        BigInt                     @default(0)
+  revision                 BigInt                     @default(0)
+  updated_at               DateTime                   @updatedAt
+  created_at               DateTime                   @default(now())
 
-  game                  Game                       @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  game                  Game                        @relation(fields: [game_id], references: [id], onDelete: Restrict)
   current_round         GreedyClassicRound?         @relation("greedy_classic_runtime_current_round", fields: [current_round_id], references: [id], onDelete: SetNull)
   active_config_version GreedyClassicConfigVersion? @relation("greedy_classic_runtime_active_config", fields: [active_config_version_id], references: [id], onDelete: Restrict)
 
@@ -1082,30 +1078,30 @@ model GreedyClassicRuntimeState {
 }
 
 model GreedyClassicConfigVersion {
-  id                     String              @id @default(cuid())
-  game_id                String
-  version                Int
-  status                 ConfigVersionStatus @default(draft)
-  betting_duration_ms    Int
-  lock_duration_ms       Int
-  drawing_duration_ms    Int
-  result_duration_ms     Int
-  min_bet                BigInt
-  max_single_bet         BigInt
-  max_round_bet          BigInt
-  created_by             String?
-  notes                  String?
-  created_at             DateTime            @default(now())
-  updated_at             DateTime            @updatedAt
-  published_at           DateTime?
-  retired_at             DateTime?
+  id                  String              @id @default(cuid())
+  game_id             String
+  version             Int
+  status              ConfigVersionStatus @default(draft)
+  betting_duration_ms Int
+  lock_duration_ms    Int
+  drawing_duration_ms Int
+  result_duration_ms  Int
+  min_bet             BigInt
+  max_single_bet      BigInt
+  max_round_bet       BigInt
+  created_by          String?
+  notes               String?
+  created_at          DateTime            @default(now())
+  updated_at          DateTime            @updatedAt
+  published_at        DateTime?
+  retired_at          DateTime?
 
-  game                   Game                        @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  options                GreedyClassicOptionVersion[]
-  chip_values            GreedyClassicChipValueVersion[]
-  rounds                 GreedyClassicRound[]
-  results                GreedyClassicRoundResult[]
-  active_runtime_states  GreedyClassicRuntimeState[] @relation("greedy_classic_runtime_active_config")
+  game                  Game                            @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  options               GreedyClassicOptionVersion[]
+  chip_values           GreedyClassicChipValueVersion[]
+  rounds                GreedyClassicRound[]
+  results               GreedyClassicRoundResult[]
+  active_runtime_states GreedyClassicRuntimeState[]     @relation("greedy_classic_runtime_active_config")
 
   @@unique([game_id, version])
   @@index([game_id, status])
@@ -1129,22 +1125,22 @@ model GreedyClassicChipValueVersion {
 }
 
 model GreedyClassicOptionVersion {
-  id                    String   @id @default(cuid())
-  config_version_id     String
-  code                  String
-  name                  String
-  image_url             String?
-  asset_id              String?
-  display_order         Int
-  payout_numerator      BigInt
-  payout_denominator    BigInt   @default(1)
-  probability_weight    BigInt
-  is_enabled            Boolean  @default(true)
-  created_at            DateTime @default(now())
+  id                 String   @id @default(cuid())
+  config_version_id  String
+  code               String
+  name               String
+  image_url          String?
+  asset_id           String?
+  display_order      Int
+  payout_numerator   BigInt
+  payout_denominator BigInt   @default(1)
+  probability_weight BigInt
+  is_enabled         Boolean  @default(true)
+  created_at         DateTime @default(now())
 
-  config_version GreedyClassicConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
-  asset          AdminAsset?                @relation(fields: [asset_id], references: [id], onDelete: Restrict)
-  bets           GreedyClassicBet[]
+  config_version  GreedyClassicConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  asset           AdminAsset?                @relation(fields: [asset_id], references: [id], onDelete: Restrict)
+  bets            GreedyClassicBet[]
   winning_results GreedyClassicRoundResult[] @relation("greedy_classic_winning_option")
 
   @@unique([config_version_id, code])
@@ -1154,7 +1150,7 @@ model GreedyClassicOptionVersion {
 }
 
 model GreedyClassicRound {
-  id                    String                  @id @default(cuid())
+  id                    String                   @id @default(cuid())
   game_id               String
   round_number          BigInt
   config_version_id     String
@@ -1170,17 +1166,17 @@ model GreedyClassicRound {
   closed_at             DateTime?
   cancelled_at          DateTime?
   cancellation_reason   String?
-  created_at            DateTime                @default(now())
-  updated_at            DateTime                @updatedAt
+  created_at            DateTime                 @default(now())
+  updated_at            DateTime                 @updatedAt
 
-  game           Game                       @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  config_version GreedyClassicConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
-  result         GreedyClassicRoundResult?
-  bets           GreedyClassicBet[]
-  settlements    GreedyClassicBetSettlement[]
-  payouts        GreedyClassicUserPayout[]
-  refunds        GreedyClassicUserRefund[]
-  runtime_current GreedyClassicRuntimeState? @relation("greedy_classic_runtime_current_round")
+  game            Game                         @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  config_version  GreedyClassicConfigVersion   @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  result          GreedyClassicRoundResult?
+  bets            GreedyClassicBet[]
+  settlements     GreedyClassicBetSettlement[]
+  payouts         GreedyClassicUserPayout[]
+  refunds         GreedyClassicUserRefund[]
+  runtime_current GreedyClassicRuntimeState?   @relation("greedy_classic_runtime_current_round")
 
   @@unique([game_id, round_number])
   @@index([game_id, status])
@@ -1190,19 +1186,19 @@ model GreedyClassicRound {
 }
 
 model GreedyClassicRoundResult {
-  id                        String   @id @default(cuid())
-  round_id                  String   @unique
+  id                        String    @id @default(cuid())
+  round_id                  String    @unique
   winning_option_version_id String
   algorithm_version         String
   config_version_id         String
   entropy_digest            String
   audit_hash                String
-  generated_at              DateTime @default(now())
+  generated_at              DateTime  @default(now())
   revealed_at               DateTime?
 
-  round          GreedyClassicRound         @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  winning_option GreedyClassicOptionVersion @relation("greedy_classic_winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
-  config_version GreedyClassicConfigVersion @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
+  round          GreedyClassicRound           @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  winning_option GreedyClassicOptionVersion   @relation("greedy_classic_winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
+  config_version GreedyClassicConfigVersion   @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
   settlements    GreedyClassicBetSettlement[]
 
   @@index([generated_at])
@@ -1210,26 +1206,26 @@ model GreedyClassicRoundResult {
 }
 
 model GreedyClassicBet {
-  id                      String   @id @default(cuid())
-  game_id                 String
-  round_id                String
-  user_id                 String
-  wallet_id               String?
-  option_version_id       String
-  amount                  BigInt
-  payout_numerator        BigInt
-  payout_denominator      BigInt
-  client_request_id       String
-  wallet_debit_ledger_id  String?  @unique
-  accepted_at             DateTime @default(now())
-  created_at              DateTime @default(now())
+  id                     String   @id @default(cuid())
+  game_id                String
+  round_id               String
+  user_id                String
+  wallet_id              String?
+  option_version_id      String
+  amount                 BigInt
+  payout_numerator       BigInt
+  payout_denominator     BigInt
+  client_request_id      String
+  wallet_debit_ledger_id String?  @unique
+  accepted_at            DateTime @default(now())
+  created_at             DateTime @default(now())
 
-  game          Game                       @relation(fields: [game_id], references: [id], onDelete: Restrict)
-  round         GreedyClassicRound         @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  wallet        Wallet?                    @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
-  option        GreedyClassicOptionVersion @relation(fields: [option_version_id], references: [id], onDelete: Restrict)
-  debit_ledger  WalletLedger?              @relation("greedy_classic_bet_debit_ledger", fields: [wallet_debit_ledger_id], references: [id], onDelete: Restrict)
-  settlement    GreedyClassicBetSettlement?
+  game         Game                        @relation(fields: [game_id], references: [id], onDelete: Restrict)
+  round        GreedyClassicRound          @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  wallet       Wallet?                     @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  option       GreedyClassicOptionVersion  @relation(fields: [option_version_id], references: [id], onDelete: Restrict)
+  debit_ledger WalletLedger?               @relation("greedy_classic_bet_debit_ledger", fields: [wallet_debit_ledger_id], references: [id], onDelete: Restrict)
+  settlement   GreedyClassicBetSettlement?
 
   @@unique([user_id, client_request_id])
   @@index([round_id, user_id])
@@ -1248,8 +1244,8 @@ model GreedyClassicBetSettlement {
   payout_amount BigInt            @default(0)
   settled_at    DateTime          @default(now())
 
-  round  GreedyClassicRound       @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  bet    GreedyClassicBet         @relation(fields: [bet_id], references: [id], onDelete: Restrict)
+  round  GreedyClassicRound        @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  bet    GreedyClassicBet          @relation(fields: [bet_id], references: [id], onDelete: Restrict)
   result GreedyClassicRoundResult? @relation(fields: [result_id], references: [id], onDelete: Restrict)
 
   @@index([round_id, outcome])
@@ -1257,18 +1253,18 @@ model GreedyClassicBetSettlement {
 }
 
 model GreedyClassicUserPayout {
-  id                    String   @id @default(cuid())
-  round_id              String
-  user_id               String
-  wallet_id             String
-  winning_bet_count     Int
-  total_winning_stake   BigInt
-  total_payout          BigInt
-  wallet_ledger_id      String   @unique
-  created_at            DateTime @default(now())
+  id                  String   @id @default(cuid())
+  round_id            String
+  user_id             String
+  wallet_id           String
+  winning_bet_count   Int
+  total_winning_stake BigInt
+  total_payout        BigInt
+  wallet_ledger_id    String   @unique
+  created_at          DateTime @default(now())
 
-  round        GreedyClassicRound  @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  wallet       Wallet              @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  round         GreedyClassicRound @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  wallet        Wallet             @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
   wallet_ledger WalletLedger       @relation("greedy_classic_payout_ledger", fields: [wallet_ledger_id], references: [id], onDelete: Restrict)
 
   @@unique([round_id, user_id])
@@ -1286,9 +1282,9 @@ model GreedyClassicUserRefund {
   wallet_ledger_id String   @unique
   created_at       DateTime @default(now())
 
-  round         GreedyClassicRound  @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  wallet        Wallet              @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
-  wallet_ledger WalletLedger        @relation("greedy_classic_refund_ledger", fields: [wallet_ledger_id], references: [id], onDelete: Restrict)
+  round         GreedyClassicRound @relation(fields: [round_id], references: [id], onDelete: Restrict)
+  wallet        Wallet             @relation(fields: [wallet_id], references: [id], onDelete: Restrict)
+  wallet_ledger WalletLedger       @relation("greedy_classic_refund_ledger", fields: [wallet_ledger_id], references: [id], onDelete: Restrict)
 
   @@unique([round_id, user_id])
   @@index([user_id, created_at])
@@ -1349,24 +1345,24 @@ model WorkerLease {
 }
 
 model AuditLog {
-  id           String         @id @default(cuid())
-  actor_type   AuditActorType
-  actor_id     String?
-  admin_user_id String?
-  actor_role   AdminRole?
-  outcome      String?
+  id                  String         @id @default(cuid())
+  actor_type          AuditActorType
+  actor_id            String?
+  admin_user_id       String?
+  actor_role          AdminRole?
+  outcome             String?
   approval_request_id String?
-  action       String
-  entity_type  String
-  entity_id    String?
-  old_values   Json?
-  new_values   Json?
-  ip_address   String?
-  user_agent   String?
-  request_id   String?
-  created_at   DateTime       @default(now())
+  action              String
+  entity_type         String
+  entity_id           String?
+  old_values          Json?
+  new_values          Json?
+  ip_address          String?
+  user_agent          String?
+  request_id          String?
+  created_at          DateTime       @default(now())
 
-  admin_user AdminUser? @relation(fields: [admin_user_id], references: [id], onDelete: Restrict)
+  admin_user       AdminUser?            @relation(fields: [admin_user_id], references: [id], onDelete: Restrict)
   approval_request AdminApprovalRequest? @relation(fields: [approval_request_id], references: [id], onDelete: SetNull)
 
   @@index([entity_type, entity_id, created_at])
@@ -1391,16 +1387,16 @@ model AdminUser {
   platform_app_id       String?
 
   sessions            AdminSession[]
-  approval_requests   AdminApprovalRequest[] @relation("approval_requester")
+  approval_requests   AdminApprovalRequest[]   @relation("approval_requester")
   approval_decisions  AdminApprovalDecision[]
   assets              AdminAsset[]
   policies            AdminPolicy[]
   audit_logs          AuditLog[]
   idempotency_records AdminIdempotencyRecord[]
-  acknowledged_alerts OpsAlert[] @relation("alert_acknowledger")
-  resolved_alerts     OpsAlert[] @relation("alert_resolver")
-  platform_apps       PlatformApp[] @relation("created_platform_apps")
-  platform_app        PlatformApp? @relation("admin_assigned_app", fields: [platform_app_id], references: [id], onDelete: SetNull)
+  acknowledged_alerts OpsAlert[]               @relation("alert_acknowledger")
+  resolved_alerts     OpsAlert[]               @relation("alert_resolver")
+  platform_apps       PlatformApp[]            @relation("created_platform_apps")
+  platform_app        PlatformApp?             @relation("admin_assigned_app", fields: [platform_app_id], references: [id], onDelete: SetNull)
 
   @@index([role, status])
   @@index([platform_app_id])
@@ -1428,23 +1424,23 @@ model AdminSession {
 }
 
 model AdminApprovalRequest {
-  id                    String               @id @default(cuid())
+  id                    String              @id @default(cuid())
   action_type           String
   target_type           String
   target_id             String?
   payload               Json
   payload_hash          String
   requested_by_admin_id String
-  status                AdminApprovalStatus  @default(pending)
-  required_approvals    Int                  @default(1)
+  status                AdminApprovalStatus @default(pending)
+  required_approvals    Int                 @default(1)
   idempotency_key       String
   expires_at            DateTime
   applied_at            DateTime?
   execution_error       String?
-  created_at            DateTime             @default(now())
-  updated_at            DateTime             @updatedAt
+  created_at            DateTime            @default(now())
+  updated_at            DateTime            @updatedAt
 
-  requested_by AdminUser              @relation("approval_requester", fields: [requested_by_admin_id], references: [id], onDelete: Restrict)
+  requested_by AdminUser               @relation("approval_requester", fields: [requested_by_admin_id], references: [id], onDelete: Restrict)
   decisions    AdminApprovalDecision[]
   audit_logs   AuditLog[]
 
@@ -1455,14 +1451,14 @@ model AdminApprovalRequest {
 }
 
 model AdminApprovalDecision {
-  id          String                 @id @default(cuid())
-  request_id  String
+  id            String                    @id @default(cuid())
+  request_id    String
   admin_user_id String
-  decision    AdminApprovalDecisionType
-  reason      String?
-  created_at  DateTime               @default(now())
+  decision      AdminApprovalDecisionType
+  reason        String?
+  created_at    DateTime                  @default(now())
 
-  request   AdminApprovalRequest @relation(fields: [request_id], references: [id], onDelete: Restrict)
+  request    AdminApprovalRequest @relation(fields: [request_id], references: [id], onDelete: Restrict)
   admin_user AdminUser            @relation(fields: [admin_user_id], references: [id], onDelete: Restrict)
 
   @@unique([request_id, admin_user_id])
@@ -1471,13 +1467,13 @@ model AdminApprovalDecision {
 }
 
 model AdminPolicy {
-  id                             String   @id @default(cuid())
-  code                           String   @unique @default("default")
-  wallet_adjustment_threshold    BigInt   @default(10000)
-  approval_expiry_minutes        Int      @default(1440)
-  updated_by_admin_id            String?
-  created_at                     DateTime @default(now())
-  updated_at                     DateTime @updatedAt
+  id                          String   @id @default(cuid())
+  code                        String   @unique @default("default")
+  wallet_adjustment_threshold BigInt   @default(10000)
+  approval_expiry_minutes     Int      @default(1440)
+  updated_by_admin_id         String?
+  created_at                  DateTime @default(now())
+  updated_at                  DateTime @updatedAt
 
   updated_by AdminUser? @relation(fields: [updated_by_admin_id], references: [id], onDelete: SetNull)
 
@@ -1485,23 +1481,23 @@ model AdminPolicy {
 }
 
 model AdminAsset {
-  id                  String           @id @default(cuid())
-  object_key          String           @unique
-  bucket              String
-  content_type        String
-  byte_size           Int
-  checksum_sha256     String
-  status              AdminAssetStatus @default(pending)
-  cdn_url             String?
+  id                   String           @id @default(cuid())
+  object_key           String           @unique
+  bucket               String
+  content_type         String
+  byte_size            Int
+  checksum_sha256      String
+  status               AdminAssetStatus @default(pending)
+  cdn_url              String?
   uploaded_by_admin_id String
-  completed_at        DateTime?
-  created_at          DateTime         @default(now())
-  updated_at          DateTime         @updatedAt
+  completed_at         DateTime?
+  created_at           DateTime         @default(now())
+  updated_at           DateTime         @updatedAt
 
-  uploaded_by AdminUser             @relation(fields: [uploaded_by_admin_id], references: [id], onDelete: Restrict)
-  options    GreedyOptionVersion[]
-  teen_patti_options TeenPattiOptionVersion[]
-  lucky_77_options Lucky77OptionVersion[]
+  uploaded_by            AdminUser                    @relation(fields: [uploaded_by_admin_id], references: [id], onDelete: Restrict)
+  options                GreedyOptionVersion[]
+  teen_patti_options     TeenPattiOptionVersion[]
+  lucky_77_options       Lucky77OptionVersion[]
   greedy_classic_options GreedyClassicOptionVersion[]
 
   @@index([status, created_at])
@@ -1529,22 +1525,22 @@ model AdminIdempotencyRecord {
 }
 
 model OpsAlert {
-  id                    String          @id @default(cuid())
-  code                  String
-  severity              OpsAlertSeverity
-  status                OpsAlertStatus  @default(open)
-  message               String
-  source                String
-  dedupe_key            String?         @unique
-  metadata              Json?
-  first_seen_at         DateTime        @default(now())
-  last_seen_at          DateTime        @default(now())
-  acknowledged_at       DateTime?
-  acknowledged_by_id    String?
-  resolved_at           DateTime?
-  resolved_by_id        String?
-  created_at            DateTime        @default(now())
-  updated_at            DateTime        @updatedAt
+  id                 String           @id @default(cuid())
+  code               String
+  severity           OpsAlertSeverity
+  status             OpsAlertStatus   @default(open)
+  message            String
+  source             String
+  dedupe_key         String?          @unique
+  metadata           Json?
+  first_seen_at      DateTime         @default(now())
+  last_seen_at       DateTime         @default(now())
+  acknowledged_at    DateTime?
+  acknowledged_by_id String?
+  resolved_at        DateTime?
+  resolved_by_id     String?
+  created_at         DateTime         @default(now())
+  updated_at         DateTime         @updatedAt
 
   acknowledged_by AdminUser? @relation("alert_acknowledger", fields: [acknowledged_by_id], references: [id], onDelete: SetNull)
   resolved_by     AdminUser? @relation("alert_resolver", fields: [resolved_by_id], references: [id], onDelete: SetNull)
@@ -1555,27 +1551,27 @@ model OpsAlert {
 }
 
 model PlatformApp {
-  id                       String            @id @default(cuid())
-  app_name                 String
-  app_key                  String?           @unique
-  package_name             String            @unique
-  sha_key                  String
-  signing_secret           String
-  signing_secret_previous  String?
+  id                                 String            @id @default(cuid())
+  app_name                           String
+  app_key                            String?           @unique
+  package_name                       String            @unique
+  sha_key                            String
+  signing_secret                     String
+  signing_secret_previous            String?
   signing_secret_previous_expires_at DateTime?
-  wallet_mode              String            @default("local")
-  wallet_base_url          String?
-  player_token_secret      String?
-  allowed_origins          String?
-  status                   PlatformAppStatus @default(active)
-  created_by_admin_id      String?
-  created_at               DateTime          @default(now())
-  updated_at               DateTime          @updatedAt
+  wallet_mode                        String            @default("local")
+  wallet_base_url                    String?
+  player_token_secret                String?
+  allowed_origins                    String?
+  status                             PlatformAppStatus @default(active)
+  created_by_admin_id                String?
+  created_at                         DateTime          @default(now())
+  updated_at                         DateTime          @updatedAt
 
-  created_by AdminUser? @relation("created_platform_apps", fields: [created_by_admin_id], references: [id], onDelete: SetNull)
-  assigned_admins AdminUser[] @relation("admin_assigned_app")
-  platform_users PlatformUser[]
-  platform_coin_deposits PlatformCoinDeposit[]
+  created_by                AdminUser?               @relation("created_platform_apps", fields: [created_by_admin_id], references: [id], onDelete: SetNull)
+  assigned_admins           AdminUser[]              @relation("admin_assigned_app")
+  platform_users            PlatformUser[]
+  platform_coin_deposits    PlatformCoinDeposit[]
   platform_coin_withdrawals PlatformCoinWithdrawal[]
 
   @@index([status, updated_at])
@@ -1593,8 +1589,8 @@ model PlatformUser {
   created_at       DateTime           @default(now())
   updated_at       DateTime           @updatedAt
 
-  platform_app PlatformApp           @relation(fields: [platform_app_id], references: [id], onDelete: Restrict)
-  coin_deposits PlatformCoinDeposit[]
+  platform_app     PlatformApp              @relation(fields: [platform_app_id], references: [id], onDelete: Restrict)
+  coin_deposits    PlatformCoinDeposit[]
   coin_withdrawals PlatformCoinWithdrawal[]
 
   @@unique([platform_app_id, external_user_id])
@@ -1603,15 +1599,15 @@ model PlatformUser {
 }
 
 model PlatformCoinDeposit {
-  id                 String   @id @default(cuid())
-  platform_app_id    String
-  platform_user_id   String
-  external_user_id   String
-  client_request_id  String
-  received_amount    BigInt
-  converted_amount   BigInt
-  wallet_ledger_id   String   @unique
-  created_at         DateTime @default(now())
+  id                String   @id @default(cuid())
+  platform_app_id   String
+  platform_user_id  String
+  external_user_id  String
+  client_request_id String
+  received_amount   BigInt
+  converted_amount  BigInt
+  wallet_ledger_id  String   @unique
+  created_at        DateTime @default(now())
 
   platform_app  PlatformApp  @relation(fields: [platform_app_id], references: [id], onDelete: Restrict)
   platform_user PlatformUser @relation(fields: [platform_user_id], references: [id], onDelete: Restrict)
@@ -1652,14 +1648,14 @@ enum GameBotStatus {
 }
 
 model GameBot {
-  id            String        @id @default(cuid())
-  display_name  String
-  avatar_url    String?
-  persona_seed  Int           @default(0)
-  game_code     String        @default("LEGACY")
-  status        GameBotStatus @default(active)
-  created_at    DateTime      @default(now())
-  updated_at    DateTime      @updatedAt
+  id           String        @id @default(cuid())
+  display_name String
+  avatar_url   String?
+  persona_seed Int           @default(0)
+  game_code    String        @default("LEGACY")
+  status       GameBotStatus @default(active)
+  created_at   DateTime      @default(now())
+  updated_at   DateTime      @updatedAt
 
   @@index([status, updated_at])
   @@index([game_code, status])
@@ -1667,24 +1663,24 @@ model GameBot {
 }
 
 model GameBotPolicy {
-  id                            String   @id @default(cuid())
-  code                          String   @unique @default("default")
-  enabled                       Boolean  @default(true)
-  target_human_win_rate         Float    @default(0.015)
-  min_bots_per_round            Int      @default(6)
-  max_bots_per_round            Int      @default(10)
-  min_human_bets_before_bias    Int      @default(1)
-  max_human_payout_per_round    BigInt   @default(300000)
-  win_streak_trigger            Int      @default(2)
-  cooling_rounds_after_streak   Int      @default(15)
-  cooling_rounds_after_big_win  Int      @default(20)
-  cooling_rounds_after_jackpot  Int      @default(50)
-  jackpot_cooldown_rounds       Int      @default(300)
-  jackpot_multiplier_threshold  Float    @default(25)
-  high_jackpot_allow_rate       Float    @default(0.00303)
-  mid_jackpot_allow_rate        Float    @default(0.004)
-  created_at                    DateTime @default(now())
-  updated_at                    DateTime @updatedAt
+  id                           String   @id @default(cuid())
+  code                         String   @unique @default("default")
+  enabled                      Boolean  @default(true)
+  target_human_win_rate        Float    @default(0.015)
+  min_bots_per_round           Int      @default(6)
+  max_bots_per_round           Int      @default(10)
+  min_human_bets_before_bias   Int      @default(1)
+  max_human_payout_per_round   BigInt   @default(300000)
+  win_streak_trigger           Int      @default(2)
+  cooling_rounds_after_streak  Int      @default(15)
+  cooling_rounds_after_big_win Int      @default(20)
+  cooling_rounds_after_jackpot Int      @default(50)
+  jackpot_cooldown_rounds      Int      @default(300)
+  jackpot_multiplier_threshold Float    @default(25)
+  high_jackpot_allow_rate      Float    @default(0.00303)
+  mid_jackpot_allow_rate       Float    @default(0.004)
+  created_at                   DateTime @default(now())
+  updated_at                   DateTime @updatedAt
 
   @@map("game_bot_policies")
 }
@@ -1698,25 +1694,25 @@ enum BigWinsMode {
 }
 
 model GameHouseProfitConfig {
-  id                         String      @id @default(cuid())
-  game_code                  String      @unique
-  target_house_profit_pct    Float       @default(60.0)
-  target_player_rtp_pct      Float       @default(40.0)
-  max_daily_loss_coins       BigInt      @default(3000000)
-  give_back_lost_pct         Float       @default(10.0)
-  give_back_window_days      Int         @default(8)
-  big_wins_mode              BigWinsMode @default(balanced)
-  weekly_guarantee_enabled   Boolean     @default(true)
-  min_weekly_profit_pct      Float       @default(55.0)
-  anti_profit_exit_enabled   Boolean     @default(true)
-  round_payout_cap_pct_of_daily_loss Float @default(10.0)
-  weekly_recovery_payout_cap_pct     Float @default(20.0)
-  weekly_min_wagered_coins   BigInt      @default(100000)
-  rtp_floor_pct              Float       @default(20.0)
-  rtp_ceiling_pct            Float       @default(60.0)
-  give_back_rtp_ceiling_pct  Float       @default(80.0)
-  created_at                 DateTime    @default(now())
-  updated_at                 DateTime    @updatedAt
+  id                                 String      @id @default(cuid())
+  game_code                          String      @unique
+  target_house_profit_pct            Float       @default(60.0)
+  target_player_rtp_pct              Float       @default(40.0)
+  max_daily_loss_coins               BigInt      @default(3000000)
+  give_back_lost_pct                 Float       @default(10.0)
+  give_back_window_days              Int         @default(8)
+  big_wins_mode                      BigWinsMode @default(balanced)
+  weekly_guarantee_enabled           Boolean     @default(true)
+  min_weekly_profit_pct              Float       @default(55.0)
+  anti_profit_exit_enabled           Boolean     @default(true)
+  round_payout_cap_pct_of_daily_loss Float       @default(10.0)
+  weekly_recovery_payout_cap_pct     Float       @default(20.0)
+  weekly_min_wagered_coins           BigInt      @default(100000)
+  rtp_floor_pct                      Float       @default(20.0)
+  rtp_ceiling_pct                    Float       @default(60.0)
+  give_back_rtp_ceiling_pct          Float       @default(80.0)
+  created_at                         DateTime    @default(now())
+  updated_at                         DateTime    @updatedAt
 
   @@map("game_house_profit_configs")
 }
@@ -1724,15 +1720,15 @@ model GameHouseProfitConfig {
 /// One row per real player, per game, per business day. Source of truth for
 /// unique daily players and rolling give-back windows.
 model DailyPlayerGameStat {
-  id              String   @id @default(cuid())
-  user_id         String
-  game_code       String
-  stat_date       String
-  total_wagered   BigInt   @default(0)
-  total_paid_out  BigInt   @default(0)
-  total_bets      Int      @default(0)
-  created_at      DateTime @default(now())
-  updated_at      DateTime @default(now()) @updatedAt
+  id             String   @id @default(cuid())
+  user_id        String
+  game_code      String
+  stat_date      String
+  total_wagered  BigInt   @default(0)
+  total_paid_out BigInt   @default(0)
+  total_bets     Int      @default(0)
+  created_at     DateTime @default(now())
+  updated_at     DateTime @default(now()) @updatedAt
 
   @@unique([user_id, game_code, stat_date])
   @@index([stat_date, game_code])
@@ -1741,17 +1737,17 @@ model DailyPlayerGameStat {
 }
 
 model DailyGameHouseStat {
-  id              String   @id @default(cuid())
-  game_code       String
-  stat_date       String
-  total_wagered   BigInt   @default(0)
-  total_paid_out  BigInt   @default(0)
-  house_profit    BigInt   @default(0)
-  house_kept_pct  Float    @default(0.0)
-  total_bets      Int      @default(0)
-  total_players   Int      @default(0)
-  created_at      DateTime @default(now())
-  updated_at      DateTime @updatedAt
+  id             String   @id @default(cuid())
+  game_code      String
+  stat_date      String
+  total_wagered  BigInt   @default(0)
+  total_paid_out BigInt   @default(0)
+  house_profit   BigInt   @default(0)
+  house_kept_pct Float    @default(0.0)
+  total_bets     Int      @default(0)
+  total_players  Int      @default(0)
+  created_at     DateTime @default(now())
+  updated_at     DateTime @updatedAt
 
   @@unique([game_code, stat_date])
   @@index([stat_date])
@@ -1760,18 +1756,18 @@ model DailyGameHouseStat {
 }
 
 model GamePlayerRiskState {
-  user_id                     String   @id
-  cooling_remaining           Int      @default(0)
-  win_streak                  Int      @default(0)
-  jackpot_cooldown_remaining  Int      @default(0)
-  lifetime_wagered            BigInt   @default(0)
-  lifetime_payout             BigInt   @default(0)
-  lifetime_net_profit         BigInt   @default(0)
-  rolling_8d_wagered          BigInt   @default(0)
-  rolling_8d_payout           BigInt   @default(0)
-  rolling_8d_net_profit       BigInt   @default(0)
-  created_at                  DateTime @default(now())
-  updated_at                  DateTime @updatedAt
+  user_id                    String   @id
+  cooling_remaining          Int      @default(0)
+  win_streak                 Int      @default(0)
+  jackpot_cooldown_remaining Int      @default(0)
+  lifetime_wagered           BigInt   @default(0)
+  lifetime_payout            BigInt   @default(0)
+  lifetime_net_profit        BigInt   @default(0)
+  rolling_8d_wagered         BigInt   @default(0)
+  rolling_8d_payout          BigInt   @default(0)
+  rolling_8d_net_profit      BigInt   @default(0)
+  created_at                 DateTime @default(now())
+  updated_at                 DateTime @updatedAt
 
   @@index([cooling_remaining])
   @@index([lifetime_net_profit])
@@ -1879,4 +1875,32 @@ model AnalyticsRollupState {
   updated_at DateTime @default(now()) @updatedAt
 
   @@map("analytics_rollup_state")
+}
+
+/// Admin-set target to let one real player win back coins: the steering engine
+/// favours this player's picks until their net winnings since the target was
+/// set reach target_coins (or an admin cancels it).
+model PlayerWinTarget {
+  id                  String    @id @default(cuid())
+  user_id             String
+  /// 'all' or one game code ('greedy', 'greedy-classic', 'lucky-77', 'teen-patti').
+  game_code           String    @default("all")
+  target_coins        BigInt
+  /// Net coins won (payout − stake) in settled rounds since the target started; can go negative.
+  won_coins           BigInt    @default(0)
+  /// Chance (0–100) that a round this player bets in is steered to a win.
+  win_chance_pct      Int       @default(70)
+  status              String    @default("active")
+  reason              String
+  created_by_admin_id String?
+  ended_by_admin_id   String?
+  rounds_played       Int       @default(0)
+  rounds_won          Int       @default(0)
+  created_at          DateTime  @default(now())
+  updated_at          DateTime  @updatedAt
+  ended_at            DateTime?
+
+  @@index([user_id, status])
+  @@index([status, created_at])
+  @@map("player_win_targets")
 }

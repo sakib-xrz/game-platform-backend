@@ -7,6 +7,8 @@ import {
 } from '@/modules/game-bot/biased-outcome';
 import type { GameBotPolicyConfig } from '@/modules/game-bot/bot-policy';
 import { loadPlayerRiskSnapshot } from '@/modules/game-bot/player-risk';
+import { loadActiveWinTargets, pickTargetWinner } from '@/modules/game-bot/player-win-target';
+import { logger } from '@/utils/logger';
 import { recordSteeringDecision } from '@/modules/game-bot/steering-telemetry';
 import {
   BIG_WINS_MULTIPLIER,
@@ -23,11 +25,20 @@ type SelectInput = {
 export const selectRoundWinner = async (
   input: SelectInput,
 ): Promise<PickBiasedWinnerResult> => {
+  const human_ids = input.bets.filter((bet) => !bet.is_bot).map((bet) => bet.user_id);
+  // Admin "let this player win back N coins" targets for players in this round.
+  const win_targets = await loadActiveWinTargets(human_ids, input.game_code ?? 'default');
+  const targetPick = () => {
+    if (!win_targets.length) return null;
+    const pick = pickTargetWinner(input.options, input.bets, win_targets);
+    if (pick) logger.info('player_win_target_round', { game_code: input.game_code, target_id: pick.target_id, user_id: pick.user_id });
+    return pick;
+  };
+
   if (!input.policy.enabled) {
-    return pickNaturalWinner(input.options);
+    return targetPick() ?? pickNaturalWinner(input.options);
   }
 
-  const human_ids = input.bets.filter((bet) => !bet.is_bot).map((bet) => bet.user_id);
   const risk = await loadPlayerRiskSnapshot(human_ids);
 
   // Evaluate House Profit Steering (Company 60% / Player 40%, Circuit Breaker, Weekly Lock, Anti-Profit Exit)
@@ -38,6 +49,12 @@ export const selectRoundWinner = async (
   });
 
   void recordSteeringDecision(input.game_code ?? 'default', steering);
+
+  // A win target beats every other rule except the daily loss emergency brake.
+  if (steering.mode !== 'CIRCUIT_BREAKER_EMERGENCY') {
+    const pick = targetPick();
+    if (pick) return { option_id: pick.option_id, algorithm_suffix: pick.algorithm_suffix, entropy_digest: pick.entropy_digest };
+  }
 
   const allowedSet = new Set(steering.allowed_option_ids);
   const constrainedOptions = input.options.filter((o) => allowedSet.has(o.id));

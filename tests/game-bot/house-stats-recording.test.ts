@@ -21,6 +21,8 @@ const fakeTx = (inserted: boolean[]) => {
       house_queries.push(query);
       return 1;
     }),
+    // No active win targets in these scenarios.
+    playerWinTarget: { findFirst: vi.fn(async () => null) },
     gamePlayerRiskState: {
       upsert: vi.fn(async (args: any) => {
         risk_upserts.push(args);

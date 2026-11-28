@@ -5,6 +5,7 @@ import { isBotUserIdSync } from '@/modules/game-bot/bot-identity';
 import type { BiasedBetStake, BiasedOption } from '@/modules/game-bot/biased-outcome';
 import { logger } from '@/utils/logger';
 import { businessDateString, dateRangeEndingAt } from '@/utils/business-date';
+import { recordWinTargetProgress } from './player-win-target';
 
 export type BigWinsMode = 'careful' | 'balanced' | 'open';
 
@@ -316,6 +317,8 @@ export const recordSettledRoundFinancials = async (
       RETURNING (xmax = 0) AS inserted
     `);
     if (rows[0]?.inserted) new_players += 1;
+
+    await recordWinTargetProgress(tx, { user_id, game_code: input.game_code, stake: totals.stake, payout: totals.payout });
 
     await tx.gamePlayerRiskState.upsert({
       where: { user_id },
