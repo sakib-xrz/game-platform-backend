@@ -160,34 +160,69 @@ const getTransactions = async (user_id: string, page = 1, limit = 20) => {
   return { items, total, ...pagination };
 };
 
-const listAdminWallets = async (search = '', page = 1, limit = 20) => {
+type AdminWalletRow = {
+  id: string;
+  user_id: string;
+  balance: bigint;
+  version: number;
+  created_at: Date;
+  updated_at: Date;
+  currency_code: string;
+  currency_name: string;
+  currency_symbol: string | null;
+  display_name: string | null;
+  external_user_id: string | null;
+  app_id: string | null;
+  app_name: string | null;
+};
+
+/**
+ * Wallets for the admin balance page, newest activity first. A wallet's
+ * user_id is the platform user's id, so each row carries the player's name,
+ * host app and the id that app knows them by. Search matches that host-app
+ * id, the name or the internal id; platform_app_id narrows to one app.
+ */
+const listAdminWallets = async (search = '', page = 1, limit = 20, platform_app_id = '') => {
   const pagination = getPagination(page, limit);
-  const normalized_search = search.trim();
-  const where: Prisma.WalletWhereInput = {
-    currency: { code: DEFAULT_CURRENCY_CODE },
-    ...(normalized_search
-      ? { user_id: { contains: normalized_search, mode: 'insensitive' } }
-      : {}),
-  };
-  const [items, total] = await prisma.$transaction([
-    prisma.wallet.findMany({
-      where,
-      select: {
-        id: true,
-        user_id: true,
-        balance: true,
-        version: true,
-        created_at: true,
-        updated_at: true,
-        currency: { select: { code: true, name: true, symbol: true } },
-      },
-      orderBy: [{ updated_at: 'desc' }, { user_id: 'asc' }],
-      skip: pagination.skip,
-      take: pagination.limit,
-    }),
-    prisma.wallet.count({ where }),
+  const term = search.trim();
+  const pattern = `%${term.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+  const filters: Prisma.Sql[] = [Prisma.sql`c.code = ${DEFAULT_CURRENCY_CODE}`];
+  if (term) {
+    filters.push(Prisma.sql`(w.user_id ILIKE ${pattern} OR pu.external_user_id ILIKE ${pattern} OR pu.display_name ILIKE ${pattern})`);
+  }
+  if (platform_app_id.trim()) filters.push(Prisma.sql`pu.platform_app_id = ${platform_app_id.trim()}`);
+  const where = Prisma.join(filters, ' AND ');
+  const from = Prisma.sql`
+    FROM wallets w
+    JOIN currencies c ON c.id = w.currency_id
+    LEFT JOIN platform_users pu ON pu.id = w.user_id
+    LEFT JOIN platform_apps pa ON pa.id = pu.platform_app_id`;
+
+  const [rows, counted] = await Promise.all([
+    prisma.$queryRaw<AdminWalletRow[]>`
+      SELECT w.id, w.user_id, w.balance, w.version, w.created_at, w.updated_at,
+             c.code AS currency_code, c.name AS currency_name, c.symbol AS currency_symbol,
+             pu.display_name, pu.external_user_id, pa.id AS app_id, pa.app_name
+      ${from}
+      WHERE ${where}
+      ORDER BY w.updated_at DESC, w.user_id ASC
+      LIMIT ${pagination.limit} OFFSET ${pagination.skip}`,
+    prisma.$queryRaw<Array<{ total: bigint }>>`SELECT COUNT(*)::bigint AS total ${from} WHERE ${where}`,
   ]);
-  return { items, total, ...pagination };
+
+  const items = rows.map((row) => ({
+    id: row.id,
+    user_id: row.user_id,
+    balance: row.balance,
+    version: row.version,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    currency: { code: row.currency_code, name: row.currency_name, symbol: row.currency_symbol },
+    player: row.external_user_id
+      ? { display_name: row.display_name, external_user_id: row.external_user_id, app_id: row.app_id, app_name: row.app_name }
+      : null,
+  }));
+  return { items, total: Number(counted[0]?.total ?? 0), ...pagination };
 };
 
 const adminAdjustWallet = async (payload: AdminAdjustWalletBody, context: AdminAuditContext = {}) => {

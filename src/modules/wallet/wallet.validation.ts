@@ -10,6 +10,7 @@ export const walletHistorySchema = z.object({
 export const adminWalletSearchSchema = z.object({
   query: z.object({
     search: z.string().trim().max(128).optional().default(''),
+    platform_app_id: z.string().trim().max(64).optional().default(''),
     page: z.coerce.number().int().positive().default(1),
     limit: z.coerce.number().int().positive().max(50).default(20),
   }),

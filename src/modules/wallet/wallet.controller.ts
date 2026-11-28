@@ -35,7 +35,7 @@ const adminAdjustWallet = catchAsync(async (req: Request, res: Response) => {
 const listAdminWallets = catchAsync(async (req: Request, res: Response) => {
   const page = Number(req.query.page || 1);
   const limit = Number(req.query.limit || 20);
-  const result = await WalletService.listAdminWallets(String(req.query.search || ''), page, limit);
+  const result = await WalletService.listAdminWallets(String(req.query.search || ''), page, limit, String(req.query.platform_app_id || ''));
   sendResponse(res, {
     statusCode: httpStatus.OK,
     success: true,
