@@ -1,13 +1,11 @@
 import express from 'express';
-import adminAuth from '@/middlewares/admin-auth';
-import adminPasswordGate from '@/middlewares/admin-password-gate';
 import { requireAdminPermission } from '@/middlewares/admin-permission';
 import { requireAdminIdempotency } from '@/middlewares/admin-idempotency';
 import HouseProfitAdminController from './house-profit.controller';
 
 export const HouseProfitAdminRoutes = express.Router();
 
-HouseProfitAdminRoutes.use(adminAuth, adminPasswordGate);
+// adminAuth + adminPasswordGate already run in GameAdminRoutes.
 
 // Get House Profit Overview & P&L metrics
 HouseProfitAdminRoutes.get(

@@ -1,9 +1,7 @@
 import type { Prisma } from '@/generated/prisma/client';
 import prisma from '@/lib/prisma';
 import { isBotUserIdSync } from '@/modules/game-bot/bot-identity';
-import type { BiasedBetStake, BiasedOption, PickBiasedWinnerResult } from '@/modules/game-bot/biased-outcome';
-import { pickNaturalWinner, pickBiasedWinner } from '@/modules/game-bot/biased-outcome';
-import { secureRandomBigIntBelow } from '@/utils/crypto-rng';
+import type { BiasedBetStake, BiasedOption } from '@/modules/game-bot/biased-outcome';
 import { logger } from '@/utils/logger';
 
 export type BigWinsMode = 'careful' | 'balanced' | 'open';
@@ -544,45 +542,3 @@ export const evaluateHouseProfitSteering = async (input: {
     reason: `Target 60:40 enforced with dynamic ${(clampedWinRate * 100).toFixed(1)}% win rate (target RTP: ${(clampedRtp * 100).toFixed(0)}%, avg mult: ${avgMultiplier.toFixed(1)}x)`,
   };
 };
-
-/**
- * Orchestrates the full round winner selection with House Profit Engine steering.
- */
-export const selectRoundWinnerWithProfitSteering = async (input: {
-  game_code?: string;
-  options: BiasedOption[];
-  bets: BiasedBetStake[];
-  policy?: any;
-}): Promise<PickBiasedWinnerResult> => {
-  const game_code = input.game_code ?? 'greedy';
-
-  // 1. Evaluate profit steering constraints
-  const steering = await evaluateHouseProfitSteering({
-    game_code,
-    options: input.options,
-    bets: input.bets,
-  });
-
-  logger.info('Profit steering evaluation complete', {
-    game_code,
-    mode: steering.mode,
-    reason: steering.reason,
-    allowedCount: steering.allowed_option_ids.length,
-    winRate: steering.target_human_win_rate,
-  });
-
-  // 2. Filter options by steering decision
-  const allowedSet = new Set(steering.allowed_option_ids);
-  const eligibleOptions = input.options.filter((o) => allowedSet.has(o.id));
-  const optionsToUse = eligibleOptions.length ? eligibleOptions : input.options;
-
-  // 3. Delegate to weighted RNG among eligible options
-  return pickBiasedWinner({
-    options: optionsToUse,
-    bets: input.bets,
-    target_human_win_rate: steering.target_human_win_rate ?? 0.40,
-    min_human_bets_before_bias: 1,
-    max_human_payout_per_round: steering.max_allowed_human_payout,
-  });
-};
-

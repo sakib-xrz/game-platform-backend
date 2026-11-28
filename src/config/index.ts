@@ -10,6 +10,30 @@ const parsePositiveInt = (
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+const KNOWN_NODE_ENVS = new Set(['development', 'production', 'test']);
+const raw_node_env = process.env.NODE_ENV || 'development';
+if (!KNOWN_NODE_ENVS.has(raw_node_env)) {
+  console.warn(
+    `[config] Unknown NODE_ENV "${raw_node_env}". Use development, production or test.`,
+  );
+}
+
+/**
+ * The unsigned X-User-Id header lets any caller act as any local-wallet
+ * player. It is never honoured in production, whatever the env says.
+ */
+const resolveAllowDevIdentityHeader = (): boolean => {
+  const requested =
+    (process.env.ALLOW_DEV_IDENTITY_HEADER || 'false').toLowerCase() === 'true';
+  if (requested && raw_node_env === 'production') {
+    console.warn(
+      '[config] ALLOW_DEV_IDENTITY_HEADER=true is ignored in production.',
+    );
+    return false;
+  }
+  return requested;
+};
+
 const isLocalOrigin = (origin: string): boolean =>
   /localhost|127\.0\.0\.1/i.test(origin);
 
@@ -43,8 +67,7 @@ const config = {
   /** Public game WebView origin used in sync `launch_url`. */
   game_frontend_url: resolveGameFrontendUrl(),
   admin_api_key: process.env.ADMIN_API_KEY || '',
-  allow_dev_identity_header:
-    (process.env.ALLOW_DEV_IDENTITY_HEADER || 'false').toLowerCase() === 'true',
+  allow_dev_identity_header: resolveAllowDevIdentityHeader(),
   // How long after its 15-minute expiry a host-signed player token may still
   // identify the player of an already-open game session (default 24h).
   player_token_session_grace_seconds: parsePositiveInt(
