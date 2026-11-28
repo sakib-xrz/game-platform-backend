@@ -231,6 +231,8 @@ export const createTeenPattiConfigSchema = z.object({
       max_single_bet: positiveIntegerString,
       max_round_bet: positiveIntegerString,
       rake_bps: z.number().int().min(0).max(2000),
+      // 10001..30000 = above 1.00x and at most 3.00x (fair odds for 3 decks).
+      winner_payout_bps: z.number().int().min(10_001).max(30_000).default(20_000),
       notes: optionalNotesSchema,
       chip_values: z.array(chipValueSchema).min(1).max(12),
       options: z.array(teenPattiOptionSchema).length(3),

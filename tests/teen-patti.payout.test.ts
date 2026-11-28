@@ -129,3 +129,20 @@ describe('Teen Patti user payout allocation', () => {
     );
   });
 });
+
+describe('configurable Teen Patti winner payout', () => {
+  it('pays the configured multiplier instead of a fixed 2x', async () => {
+    const { allocateTeenPattiFixedDoublePayouts, calculateHumanFixedDoublePayout } = await import('@/modules/teen-patti/teen-patti.payout');
+    expect(calculateHumanFixedDoublePayout(100n)).toBe(200n);
+    expect(calculateHumanFixedDoublePayout(100n, 19_500)).toBe(195n);
+    const allocation = allocateTeenPattiFixedDoublePayouts(
+      [
+        { id: 'a', amount: 1000n, is_winning: true },
+        { id: 'b', amount: 500n, is_winning: false },
+      ],
+      25_000,
+    );
+    expect(allocation.total_payout).toBe(2500n);
+    expect(allocation.payout_by_bet.get('b')).toBe(0n);
+  });
+});

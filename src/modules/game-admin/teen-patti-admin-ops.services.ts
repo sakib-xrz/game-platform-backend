@@ -57,6 +57,7 @@ const toConfigJson = (config: {
   max_single_bet: bigint;
   max_round_bet: bigint;
   rake_bps: number;
+  winner_payout_bps: number;
   options: Array<{ code: string; name: string; image_url: string | null; asset_id?: string | null; display_order: number; is_enabled: boolean }>;
   chip_values: Array<{ amount: bigint; display_order: number; is_enabled: boolean }>;
 }) => ({
@@ -69,6 +70,7 @@ const toConfigJson = (config: {
   max_single_bet: config.max_single_bet.toString(),
   max_round_bet: config.max_round_bet.toString(),
   rake_bps: config.rake_bps,
+  winner_payout_bps: config.winner_payout_bps,
   options: config.options.map((option) => ({
     code: option.code,
     name: option.name,
@@ -125,6 +127,7 @@ const updateDraft = async (config_id: string, payload: CreateTeenPattiConfigBody
       max_single_bet: BigInt(payload.max_single_bet),
       max_round_bet: BigInt(payload.max_round_bet),
       rake_bps: payload.rake_bps,
+      winner_payout_bps: payload.winner_payout_bps,
       notes: payload.notes,
     };
 
@@ -233,6 +236,7 @@ const cloneConfig = async (config_id: string, context: AdminAuditContext = {}) =
         drawing_duration_ms: source.drawing_duration_ms, result_duration_ms: source.result_duration_ms,
         min_bet: source.min_bet, max_single_bet: source.max_single_bet, max_round_bet: source.max_round_bet,
         rake_bps: source.rake_bps,
+        winner_payout_bps: source.winner_payout_bps,
         created_by: context.admin_user_id, notes: `Cloned from version ${source.version}`,
         options: { create: source.options.map((item) => ({ code: item.code, name: item.name, image_url: item.image_url, asset_id: item.asset_id, display_order: item.display_order, is_enabled: item.is_enabled })) },
         chip_values: { create: source.chip_values.map((item) => ({ amount: item.amount, display_order: item.display_order, is_enabled: item.is_enabled })) },

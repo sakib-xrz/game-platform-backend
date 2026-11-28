@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import {
   evaluateHouseProfitSteering,
   DEFAULT_HOUSE_PROFIT_CONFIG,
@@ -8,6 +8,16 @@ import type { BiasedOption, BiasedBetStake } from '@/modules/game-bot/biased-out
 import prisma from '@/lib/prisma';
 
 describe('Profit Steering Engine (60:40 Company vs Player)', () => {
+  // Never touch a real database: every query the engine makes is stubbed
+  // with an empty result, and individual tests override what they need.
+  beforeEach(() => {
+    vi.spyOn(prisma.gameHouseProfitConfig, 'findFirst').mockResolvedValue(null as any);
+    vi.spyOn(prisma.dailyGameHouseStat, 'findMany').mockResolvedValue([] as any);
+    vi.spyOn(prisma.gamePlayerRiskState, 'findMany').mockResolvedValue([] as any);
+    vi.spyOn(prisma.dailyPlayerGameStat, 'findMany').mockResolvedValue([] as any);
+    vi.spyOn(prisma.dailyPlayerGameStat, 'groupBy').mockResolvedValue([] as any);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });

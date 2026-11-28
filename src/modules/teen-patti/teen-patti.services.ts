@@ -87,6 +87,7 @@ const publicConfigSelect = {
   max_single_bet: true,
   max_round_bet: true,
   rake_bps: true,
+  winner_payout_bps: true,
   options: {
     select: publicOptionSelect,
     where: { is_enabled: true },
@@ -471,6 +472,7 @@ const getSnapshot = async (user_id: string) => {
           options: current_config!.options,
           chip_values: current_config!.chip_values,
           rake_bps: current_config!.rake_bps,
+          winner_payout_bps: current_config!.winner_payout_bps,
           bettors,
           player_count,
           round_bet_count,

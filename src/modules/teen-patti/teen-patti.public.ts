@@ -35,7 +35,7 @@ const isStoredHand = (value: unknown): value is StoredTeenPattiHand => {
  */
 export const buildTeenPattiPreview = (
   result: StoredResultForPreview,
-): { preview_cards: TeenPattiPreviewCard[]; result_commitment: string } => {
+): { preview_cards: TeenPattiPreviewCard[]; result_commitment: null } => {
   const hands = Array.isArray(result.hands)
     ? result.hands.filter(isStoredHand)
     : [];
@@ -45,7 +45,9 @@ export const buildTeenPattiPreview = (
       option_id: hand.option_id,
       card: hand.cards[0],
     })),
-    result_commitment: result.audit_hash,
+    // The pre-deal is re-dealt at lock (first cards kept), so its hash is not
+    // a binding commitment. The real commitment is published with the result.
+    result_commitment: null,
   };
 };
 

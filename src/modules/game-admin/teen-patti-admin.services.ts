@@ -76,6 +76,7 @@ const createConfig = async (payload: CreateTeenPattiConfigBody, context: AdminAu
         max_single_bet: BigInt(payload.max_single_bet),
         max_round_bet: BigInt(payload.max_round_bet),
         rake_bps: payload.rake_bps,
+        winner_payout_bps: payload.winner_payout_bps,
         notes: payload.notes,
         created_by: context.admin_user_id,
         chip_values: {
@@ -134,6 +135,7 @@ const validateConfig = async (payload: CreateTeenPattiConfigBody) => {
     valid: failures.length === 0 && enabled.length === 3,
     failures,
     rake_bps: payload.rake_bps,
+    winner_payout_bps: payload.winner_payout_bps,
     decks: enabled.map((option) => option.code),
   };
 };

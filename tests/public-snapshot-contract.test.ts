@@ -548,7 +548,8 @@ describe('public snapshot query contract', () => {
       { option_id: 'deck-b', card: '2C' },
       { option_id: 'deck-c', card: 'TC' },
     ]);
-    expect(snapshot.round?.result_commitment).toBe('committed-result-hash');
+    // The pre-deal hash is not binding (re-dealt at lock), so it is not exposed.
+    expect(snapshot.round?.result_commitment).toBeNull();
     expect(snapshot.round?.result).toBeNull();
     expect(snapshot.round?.preview_cards).not.toContainEqual(
       expect.objectContaining({ card: 'KH' }),

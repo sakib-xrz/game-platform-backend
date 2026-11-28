@@ -111,7 +111,8 @@ describe('teen-patti public projections', () => {
         { option_id: 'hand-b', card: '2C' },
         { option_id: 'hand-c', card: 'TC' },
       ],
-      result_commitment: 'commitment-1',
+      // Pre-deal hash is not a binding commitment, so it is never exposed.
+      result_commitment: null,
     });
     const serialized = JSON.stringify(preview);
     expect(serialized).not.toContain('KH');

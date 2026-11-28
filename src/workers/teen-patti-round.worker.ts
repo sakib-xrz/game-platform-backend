@@ -21,6 +21,7 @@ import {
 } from '@/modules/teen-patti/teen-patti.constant';
 import { effectiveTeenPattiResultDurationMs } from '@/modules/teen-patti/teen-patti.config';
 import { dealUniqueWinner, dealWithWinningOption } from '@/modules/teen-patti/teen-patti.deal';
+import type { CardCode } from '@/modules/teen-patti/teen-patti.rank';
 import { allocateTeenPattiFixedDoublePayouts } from '@/modules/teen-patti/teen-patti.payout';
 import { buildTeenPattiPreview } from '@/modules/teen-patti/teen-patti.public';
 import { buildTeenPattiResultCommitment } from '@/modules/teen-patti/teen-patti.audit';
@@ -254,13 +255,13 @@ const applyBiasedResultAtLock = async (round_id: string): Promise<void> => {
   }
 
   const round_bets = await loadTeenPattiRoundBets(round.id);
-  // Fixed 2× human payout: bias scoring uses human-relevant odds only
-  // (bots still participate as bets for UI / bias gates, not pot math).
+  // Human payout comes from the round's config (winner_payout_bps, default
+  // 2.00x); bots still participate as bets for UI / bias gates, not pot math.
   const biased_options = options.map((option) => ({
     id: option.id,
     probability_weight: 1n,
-    payout_numerator: 2n,
-    payout_denominator: 1n,
+    payout_numerator: BigInt(round.config_version.winner_payout_bps),
+    payout_denominator: 10_000n,
   }));
 
   const policy = await getGameBotPolicy();
@@ -271,10 +272,28 @@ const applyBiasedResultAtLock = async (round_id: string): Promise<void> => {
     game_code: 'teen-patti',
   });
 
-  const deal = dealWithWinningOption(
-    options.map((option) => ({ id: option.id, code: option.code })),
-    biased.option_id,
+  // Keep the first card of each deck exactly as players saw it while betting.
+  const predeal_hands = Array.isArray(round.result.hands)
+    ? (round.result.hands as Array<{ option_id?: string; cards?: string[] }>)
+    : [];
+  const pinned_first_cards = options.map(
+    (option) => predeal_hands.find((hand) => hand.option_id === option.id)?.cards?.[0],
   );
+  const deck_options = options.map((option) => ({ id: option.id, code: option.code }));
+  let deal: ReturnType<typeof dealWithWinningOption>;
+  if (pinned_first_cards.every((card): card is string => typeof card === 'string')) {
+    try {
+      deal = dealWithWinningOption(deck_options, biased.option_id, pinned_first_cards as CardCode[]);
+    } catch (error) {
+      logger.warn('teen_patti_pinned_deal_failed', {
+        round_id: round.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      deal = dealWithWinningOption(deck_options, biased.option_id);
+    }
+  } else {
+    deal = dealWithWinningOption(deck_options, biased.option_id);
+  }
   const winner = deal.hands[deal.winner_index];
   if (!winner) throw new Error('Teen Patti biased deal produced no winner');
 
@@ -644,15 +663,19 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
       game_id: string;
       result_id: string;
       winning_option_version_id: string;
+      winner_payout_bps: number;
     }>>(Prisma.sql`
       WITH round_context AS (
         SELECT
           game_round.game_id,
           result.id AS result_id,
-          result.winning_option_version_id
+          result.winning_option_version_id,
+          config.winner_payout_bps
         FROM teen_patti_rounds AS game_round
         JOIN teen_patti_round_results AS result
           ON result.round_id = game_round.id
+        JOIN teen_patti_config_versions AS config
+          ON config.id = game_round.config_version_id
         WHERE game_round.id = ${round_id}
           AND game_round.status = 'settling'::teen_patti_round_status
       )
@@ -663,7 +686,8 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
         bet.amount,
         context.game_id,
         context.result_id,
-        context.winning_option_version_id
+        context.winning_option_version_id,
+        context.winner_payout_bps
       FROM teen_patti_bets AS bet
       CROSS JOIN round_context AS context
       WHERE bet.round_id = ${round_id}
@@ -689,6 +713,7 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
         is_winning:
           bet.option_version_id === context.winning_option_version_id,
       })),
+      Number(context.winner_payout_bps),
     );
     const total_winning_stake_user = allocation.total_winning_stake;
     const total_payout = allocation.total_payout;
@@ -721,7 +746,7 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
             user_id,
             won: false,
             payout: 0n,
-            multiplier: 2,
+            multiplier: Number(context.winner_payout_bps) / 10_000,
             policy,
           },
           tx,
@@ -892,7 +917,7 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
         user_id,
         won: true,
         payout: total_payout,
-        multiplier: 2,
+        multiplier: Number(context.winner_payout_bps) / 10_000,
         policy,
       },
       tx,

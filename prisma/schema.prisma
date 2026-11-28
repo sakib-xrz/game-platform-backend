@@ -622,6 +622,8 @@ model TeenPattiConfigVersion {
   max_single_bet         BigInt
   max_round_bet          BigInt
   rake_bps               Int
+  /// Winner payout in basis points of stake (20000 = 2.00x).
+  winner_payout_bps      Int                 @default(20000)
   created_by             String?
   notes                  String?
   created_at             DateTime            @default(now())

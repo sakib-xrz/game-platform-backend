@@ -18,10 +18,19 @@ export type TeenPattiUserPayoutAllocation = {
   payout_by_bet: Map<string, bigint>;
 };
 
-/** Stake-inclusive fixed double: bet 100 → payout 200. */
-export const calculateHumanFixedDoublePayout = (amount: bigint): bigint => {
+/** Default winner payout: 20000 bps = 2.00x (bet 100 → payout 200). */
+export const TEEN_PATTI_DEFAULT_WINNER_PAYOUT_BPS = 20_000;
+
+/** Stake-inclusive payout at `payout_bps` (10000 = 1.00x). */
+export const calculateHumanFixedDoublePayout = (
+  amount: bigint,
+  payout_bps: number = TEEN_PATTI_DEFAULT_WINNER_PAYOUT_BPS,
+): bigint => {
   if (amount < 0n) throw new Error('Bet amount cannot be negative');
-  return amount * 2n;
+  if (!Number.isInteger(payout_bps) || payout_bps <= 0) {
+    throw new Error('Teen Patti payout_bps must be a positive integer');
+  }
+  return (amount * BigInt(payout_bps)) / 10_000n;
 };
 
 /**
@@ -30,6 +39,7 @@ export const calculateHumanFixedDoublePayout = (amount: bigint): bigint => {
  */
 export const allocateTeenPattiFixedDoublePayouts = (
   bets: TeenPattiSettlementBetInput[],
+  payout_bps: number = TEEN_PATTI_DEFAULT_WINNER_PAYOUT_BPS,
 ): TeenPattiUserPayoutAllocation => {
   const payout_by_bet = new Map<string, bigint>();
   let total_winning_stake = 0n;
@@ -40,7 +50,7 @@ export const allocateTeenPattiFixedDoublePayouts = (
     if (payout_by_bet.has(bet.id)) throw new Error(`Duplicate bet id: ${bet.id}`);
 
     if (bet.is_winning) {
-      const payout = calculateHumanFixedDoublePayout(bet.amount);
+      const payout = calculateHumanFixedDoublePayout(bet.amount, payout_bps);
       payout_by_bet.set(bet.id, payout);
       total_winning_stake += bet.amount;
       total_payout += payout;

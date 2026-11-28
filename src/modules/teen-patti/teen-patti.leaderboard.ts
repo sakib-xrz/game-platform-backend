@@ -5,7 +5,10 @@ import {
   type GreedyWinnerAggregateInput,
   type GreedyWinnerRanking,
 } from '@/modules/greedy/greedy.utils';
-import { calculateHumanFixedDoublePayout } from './teen-patti.payout';
+import {
+  TEEN_PATTI_DEFAULT_WINNER_PAYOUT_BPS,
+  calculateHumanFixedDoublePayout,
+} from './teen-patti.payout';
 import type { TeenPattiTopWinner } from './teen-patti.types';
 
 export type TeenPattiLeaderboardTarget = {
@@ -16,11 +19,12 @@ export type TeenPattiLeaderboardTarget = {
 export const rankTeenPattiWinnerAggregates = (
   aggregates: GreedyWinnerAggregateInput[],
   limit = 3,
+  payout_bps: number = TEEN_PATTI_DEFAULT_WINNER_PAYOUT_BPS,
 ): TeenPattiTopWinner[] =>
   aggregates
     .map((aggregate): GreedyWinnerRanking => ({
       ...aggregate,
-      total_payout: calculateHumanFixedDoublePayout(aggregate.winning_stake),
+      total_payout: calculateHumanFixedDoublePayout(aggregate.winning_stake, payout_bps),
     }))
     .sort(compareGreedyWinnerRankings)
     .slice(0, Math.max(0, limit))
@@ -89,11 +93,21 @@ export const getTeenPattiTopWinnersByRound = async (
     aggregates_by_round.set(aggregate.round_id, round_aggregates);
   }
 
+  const rounds = await prisma.teenPattiRound.findMany({
+    where: { id: { in: unique_targets.map((target) => target.round_id) } },
+    select: { id: true, config_version: { select: { winner_payout_bps: true } } },
+  });
+  const payout_bps_by_round = new Map(
+    rounds.map((round) => [round.id, round.config_version.winner_payout_bps]),
+  );
+
   for (const target of unique_targets) {
     winners_by_round.set(
       target.round_id,
       rankTeenPattiWinnerAggregates(
         aggregates_by_round.get(target.round_id) ?? [],
+        3,
+        payout_bps_by_round.get(target.round_id) ?? TEEN_PATTI_DEFAULT_WINNER_PAYOUT_BPS,
       ),
     );
   }
