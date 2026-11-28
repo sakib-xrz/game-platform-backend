@@ -195,7 +195,6 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
   [/^Dashboard totals have not reached this round yet/, 'PURGE_TOO_RECENT'],
   [/^Coins for this round are still being sent to the host app/, 'PURGE_HOST_PENDING'],
   [/^A player has already spent the coins that would be taken back$/, 'PURGE_PLAYER_SPENT'],
-  [/^The confirmation ID does not match the ID being deleted$/, 'PURGE_CONFIRM_MISMATCH'],
 
   [/^(Approval threshold cannot be negative|Invalid launch path|Query param "app" is required)$/, 'VALIDATION_FAILED'],
 ];

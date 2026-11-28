@@ -446,13 +446,10 @@ type Reversal = {
 };
 
 const execute = async (
-  input: { kind: PurgeKind; id: string; mode: PurgeMode; confirm_id: string; reason: string },
+  input: { kind: PurgeKind; id: string; mode: PurgeMode; reason: string },
   context: AdminAuditContext,
 ) => {
   const target_id = input.id.trim();
-  if (input.confirm_id.trim() !== target_id) {
-    throw new AppError(httpStatus.BAD_REQUEST, 'The confirmation ID does not match the ID being deleted');
-  }
 
   const plan = await buildPlan(prisma, input.kind, target_id);
   const rollup = await getRollupStatus();
@@ -608,7 +605,6 @@ const executeSchema = z.object({
     kind: z.enum(['round', 'bet']),
     id: idSchema,
     mode: z.enum(['records_only', 'reverse_coins']),
-    confirm_id: z.string().trim().min(1).max(64),
     reason: z.string().trim().min(3).max(250),
   }),
 });
