@@ -14,12 +14,14 @@ import TeenPattiAdminOpsRoutes from './teen-patti-admin-ops.routes';
 import Lucky77AdminOpsRoutes from './lucky-77-admin-ops.routes';
 import GreedyClassicAdminOpsRoutes from './greedy-classic-admin-ops.routes';
 import HouseProfitAdminRoutes from './house-profit.routes';
+import BotPolicyAdminRoutes from './bot-policy-admin.routes';
 
 export const GameAdminRoutes = express.Router();
 GameAdminRoutes.use(adminAuth, adminPasswordGate);
 
 // House Profit & Financial Overview Routes (Operator Metrics)
 GameAdminRoutes.use('/house-profit', HouseProfitAdminRoutes);
+GameAdminRoutes.use('/bot-policy', BotPolicyAdminRoutes);
 GameAdminRoutes.get('/greedy/runtime', requireAdminPermission('game.read'), GameAdminController.getRuntime);
 GameAdminRoutes.get('/greedy/config-versions', requireAdminPermission('game.read'), GameAdminController.listConfigs);
 GameAdminRoutes.post('/greedy/config-versions/validate', requireAdminPermission('game.config.draft.create'), validateRequest(createGreedyConfigSchema), GameAdminController.validateConfig);

@@ -300,9 +300,6 @@ const orchestrateRound = async (context: OpenRoundContext, policy: Awaited<Retur
 };
 
 export const runBotOrchestratorTick = async (): Promise<void> => {
-  const policy = await getGameBotPolicy();
-  if (!policy.enabled) return;
-
   await refreshBotIdentityCache();
 
   const contexts = await Promise.all([
@@ -314,6 +311,8 @@ export const runBotOrchestratorTick = async (): Promise<void> => {
 
   for (const context of contexts) {
     if (!context) continue;
+    const policy = await getGameBotPolicy(context.game_code);
+    if (!policy.enabled) continue;
     await orchestrateRound(context, policy);
   }
 };

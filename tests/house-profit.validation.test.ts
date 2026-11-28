@@ -56,3 +56,15 @@ describe('house profit permission', () => {
     expect(hasAdminPermission('game_operator', 'house_profit.manage')).toBe(false);
   });
 });
+
+describe('bot policy validation', () => {
+  it('accepts built-in defaults and rejects min bots above max bots', async () => {
+    const { DEFAULT_BOT_POLICY, botPolicyCode } = await import('@/modules/game-bot/bot-policy');
+    const { botPolicySchema } = await import('@/modules/game-admin/bot-policy-admin.validation');
+    expect(botPolicySchema.safeParse(DEFAULT_BOT_POLICY).success).toBe(true);
+    expect(botPolicySchema.safeParse({ ...DEFAULT_BOT_POLICY, min_bots_per_round: 9, max_bots_per_round: 3 }).success).toBe(false);
+    expect(botPolicySchema.safeParse({ ...DEFAULT_BOT_POLICY, high_jackpot_allow_rate: 2 }).success).toBe(false);
+    expect(botPolicyCode('GREEDY_CLASSIC')).toBe('greedy-classic');
+    expect(botPolicyCode('LUCKY_77')).toBe('lucky-77');
+  });
+});

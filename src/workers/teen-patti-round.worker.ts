@@ -264,7 +264,7 @@ const applyBiasedResultAtLock = async (round_id: string): Promise<void> => {
     payout_denominator: 10_000n,
   }));
 
-  const policy = await getGameBotPolicy();
+  const policy = await getGameBotPolicy('teen-patti');
   const biased = await selectRoundWinner({
     options: biased_options,
     bets: round_bets,
@@ -740,7 +740,7 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
         skipDuplicates: true,
       });
       if (!isBotUserIdSync(user_id)) {
-        const policy = await getGameBotPolicy();
+        const policy = await getGameBotPolicy('teen-patti');
         await applyPlayerRiskAfterRound(
           {
             user_id,
@@ -911,7 +911,7 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
       },
     });
 
-    const policy = await getGameBotPolicy();
+    const policy = await getGameBotPolicy('teen-patti');
     await applyPlayerRiskAfterRound(
       {
         user_id,

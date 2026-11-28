@@ -223,7 +223,7 @@ const generateResult = async (round_id: string): Promise<void> => {
   }
 
   const options = round.config_version.options;
-  const policy = await getGameBotPolicy();
+  const policy = await getGameBotPolicy('greedy');
   const round_bets = await loadGreedyRoundBets(round.id);
   const biased = await selectRoundWinner({
     options,
@@ -510,7 +510,7 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
     }
 
     if (!isBotUserIdSync(user_id)) {
-      const policy = await getGameBotPolicy();
+      const policy = await getGameBotPolicy('greedy');
       await applyPlayerRiskAfterRound(
         {
           user_id,
