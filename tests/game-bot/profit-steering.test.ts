@@ -218,4 +218,84 @@ describe('Profit Steering Engine (60:40 Company vs Player)', () => {
 
     expect(decision.mode).not.toBe('CIRCUIT_BREAKER_EMERGENCY');
   });
+
+  const mockConfig = (overrides: Record<string, unknown>) =>
+    vi.spyOn(prisma.gameHouseProfitConfig, 'findFirst').mockResolvedValue({
+      ...DEFAULT_HOUSE_PROFIT_CONFIG,
+      id: 'cfg_test',
+      game_code: 'greedy',
+      created_at: new Date(),
+      updated_at: new Date(),
+      ...overrides,
+    } as any);
+
+  const profitableUserState = () =>
+    vi.spyOn(prisma.gamePlayerRiskState, 'findMany').mockResolvedValue([
+      {
+        user_id: 'lucky_human',
+        cooling_remaining: 0,
+        win_streak: 0,
+        jackpot_cooldown_remaining: 0,
+        lifetime_wagered: 50_000n,
+        lifetime_payout: 100_000n,
+        lifetime_net_profit: 50_000n,
+        rolling_8d_wagered: 0n,
+        rolling_8d_payout: 0n,
+        rolling_8d_net_profit: 0n,
+        created_at: new Date(),
+        updated_at: new Date(),
+      } as any,
+    ]);
+
+  it('skips the anti-profit block when the admin turns it off', async () => {
+    mockConfig({ anti_profit_exit_enabled: false });
+    profitableUserState();
+
+    const decision = await evaluateHouseProfitSteering({
+      game_code: 'greedy',
+      options,
+      bets: [{ user_id: 'lucky_human', option_id: 'opt_apple', amount: 5000n, is_bot: false }],
+    });
+
+    expect(decision.mode).not.toBe('ANTI_PROFIT_EXIT_BLOCKED');
+    expect(decision.allowed_option_ids).toContain('opt_apple');
+  });
+
+  it('uses the configured round payout cap and reports big_wins_mode', async () => {
+    mockConfig({ round_payout_cap_pct_of_daily_loss: 1, big_wins_mode: 'careful' });
+
+    const decision = await evaluateHouseProfitSteering({
+      game_code: 'greedy',
+      options,
+      bets: [{ user_id: 'human_1', option_id: 'opt_apple', amount: 1000n, is_bot: false }],
+    });
+
+    // 1% of the default 3,000,000 daily loss limit.
+    expect(decision.max_allowed_human_payout).toBe(30_000n);
+    expect(decision.big_wins_mode).toBe('careful');
+  });
+
+  it('keeps normal-mode RTP inside the configured floor and ceiling', async () => {
+    mockConfig({ rtp_floor_pct: 30, rtp_ceiling_pct: 30, target_player_rtp_pct: 40 });
+
+    const decision = await evaluateHouseProfitSteering({
+      game_code: 'greedy',
+      options,
+      bets: [{ user_id: 'human_1', option_id: 'opt_apple', amount: 1000n, is_bot: false }],
+    });
+
+    expect(decision.mode).toBe('TARGET_60_40_ENFORCED');
+    // RTP pinned to 30%, apple pays 2x => 15% win rate.
+    expect(decision.target_human_win_rate).toBeCloseTo(0.15, 5);
+  });
+});
+
+describe('percentOfCoins', () => {
+  it('computes percentages of coin amounts and treats 0 as none', async () => {
+    const { percentOfCoins } = await import('@/modules/game-bot/profit-steering.service');
+    expect(percentOfCoins(3_000_000n, 10)).toBe(300_000n);
+    expect(percentOfCoins(1000n, 12.5)).toBe(125n);
+    expect(percentOfCoins(1000n, 0)).toBe(0n);
+    expect(percentOfCoins(0n, 50)).toBe(0n);
+  });
 });

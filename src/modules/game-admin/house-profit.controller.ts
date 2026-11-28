@@ -170,6 +170,7 @@ export class HouseProfitAdminController {
         data: {
           ...config,
           max_daily_loss_coins: config.max_daily_loss_coins.toString(),
+          weekly_min_wagered_coins: config.weekly_min_wagered_coins.toString(),
         },
       });
     } catch (error) {
@@ -246,6 +247,7 @@ export class HouseProfitAdminController {
         data: {
           ...updated,
           max_daily_loss_coins: updated.max_daily_loss_coins.toString(),
+          weekly_min_wagered_coins: updated.weekly_min_wagered_coins.toString(),
         },
       });
     } catch (error) {

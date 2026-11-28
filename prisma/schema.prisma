@@ -1691,6 +1691,13 @@ model GameHouseProfitConfig {
   big_wins_mode              BigWinsMode @default(balanced)
   weekly_guarantee_enabled   Boolean     @default(true)
   min_weekly_profit_pct      Float       @default(55.0)
+  anti_profit_exit_enabled   Boolean     @default(true)
+  round_payout_cap_pct_of_daily_loss Float @default(10.0)
+  weekly_recovery_payout_cap_pct     Float @default(20.0)
+  weekly_min_wagered_coins   BigInt      @default(100000)
+  rtp_floor_pct              Float       @default(20.0)
+  rtp_ceiling_pct            Float       @default(60.0)
+  give_back_rtp_ceiling_pct  Float       @default(80.0)
   created_at                 DateTime    @default(now())
   updated_at                 DateTime    @updatedAt
 

@@ -19,6 +19,19 @@ export type HouseProfitConfigData = {
   big_wins_mode: BigWinsMode;
   weekly_guarantee_enabled: boolean;
   min_weekly_profit_pct: number; // default 55.0
+  /** Block options that would let a lifetime-profitable player win. */
+  anti_profit_exit_enabled: boolean; // default true
+  /** Max human payout per round, as % of max_daily_loss_coins. */
+  round_payout_cap_pct_of_daily_loss: number; // default 10
+  /** Max human payout per round during weekly recovery, as % of round stake. */
+  weekly_recovery_payout_cap_pct: number; // default 20
+  /** Weekly recovery only starts after this much has been wagered in 7 days. */
+  weekly_min_wagered_coins: bigint; // default 100_000
+  /** Normal-mode player RTP is kept between these bounds. */
+  rtp_floor_pct: number; // default 20
+  rtp_ceiling_pct: number; // default 60
+  /** Give-back mode RTP never goes above this. */
+  give_back_rtp_ceiling_pct: number; // default 80
 };
 
 export const DEFAULT_HOUSE_PROFIT_CONFIG: HouseProfitConfigData = {
@@ -32,6 +45,29 @@ export const DEFAULT_HOUSE_PROFIT_CONFIG: HouseProfitConfigData = {
   big_wins_mode: 'balanced',
   weekly_guarantee_enabled: true,
   min_weekly_profit_pct: 55.0,
+  anti_profit_exit_enabled: true,
+  round_payout_cap_pct_of_daily_loss: 10,
+  weekly_recovery_payout_cap_pct: 20,
+  weekly_min_wagered_coins: 100_000n,
+  rtp_floor_pct: 20,
+  rtp_ceiling_pct: 60,
+  give_back_rtp_ceiling_pct: 80,
+};
+
+/**
+ * How generous big wins (jackpots and the per-round payout cap) are:
+ * careful halves them, balanced keeps them, open doubles them.
+ */
+export const BIG_WINS_MULTIPLIER: Record<BigWinsMode, { numerator: bigint; denominator: bigint; rate: number }> = {
+  careful: { numerator: 1n, denominator: 2n, rate: 0.5 },
+  balanced: { numerator: 1n, denominator: 1n, rate: 1 },
+  open: { numerator: 2n, denominator: 1n, rate: 2 },
+};
+
+/** `pct` percent of `amount`, with two decimals of precision on the percent. */
+export const percentOfCoins = (amount: bigint, pct: number): bigint => {
+  if (!Number.isFinite(pct) || pct <= 0 || amount <= 0n) return 0n;
+  return (amount * BigInt(Math.round(pct * 100))) / 10_000n;
 };
 
 /** Today's business date (YYYY-MM-DD, Asia/Dhaka by default). */
@@ -67,6 +103,13 @@ export const getGameHouseProfitConfig = async (
       big_wins_mode: config.big_wins_mode as BigWinsMode,
       weekly_guarantee_enabled: config.weekly_guarantee_enabled,
       min_weekly_profit_pct: config.min_weekly_profit_pct,
+      anti_profit_exit_enabled: config.anti_profit_exit_enabled,
+      round_payout_cap_pct_of_daily_loss: config.round_payout_cap_pct_of_daily_loss,
+      weekly_recovery_payout_cap_pct: config.weekly_recovery_payout_cap_pct,
+      weekly_min_wagered_coins: config.weekly_min_wagered_coins,
+      rtp_floor_pct: config.rtp_floor_pct,
+      rtp_ceiling_pct: config.rtp_ceiling_pct,
+      give_back_rtp_ceiling_pct: config.give_back_rtp_ceiling_pct,
     };
   } catch (error) {
     logger.warn('Failed to load GameHouseProfitConfig, using default', { error, game_code });
@@ -329,10 +372,16 @@ export type SteeringDecision = {
     | 'TARGET_60_40_ENFORCED'
     | 'NATURAL_BALANCED';
   allowed_option_ids: string[];
+  /** 0 means "no extra cap from the profit engine". */
   max_allowed_human_payout: bigint;
   target_human_win_rate: number;
+  big_wins_mode: BigWinsMode;
   reason: string;
 };
+
+/** Per-round human payout cap derived from the daily loss limit (0 = none). */
+const roundPayoutCap = (config: HouseProfitConfigData): bigint =>
+  percentOfCoins(config.max_daily_loss_coins, config.round_payout_cap_pct_of_daily_loss);
 
 /** Calculate payout for an option */
 const calculateOptionPayout = (
@@ -354,6 +403,14 @@ export const evaluateHouseProfitSteering = async (input: {
   bets: BiasedBetStake[];
 }): Promise<SteeringDecision> => {
   const config = await getGameHouseProfitConfig(input.game_code);
+  const decision = await decideSteering(config, input);
+  return { ...decision, big_wins_mode: config.big_wins_mode };
+};
+
+const decideSteering = async (
+  config: HouseProfitConfigData,
+  input: { game_code: string; options: BiasedOption[]; bets: BiasedBetStake[] },
+): Promise<Omit<SteeringDecision, 'big_wins_mode'>> => {
   const todayStat = await getDailyHouseStat(input.game_code);
   const weeklyStat = await getRolling7DayHouseStat(input.game_code);
 
@@ -421,11 +478,14 @@ export const evaluateHouseProfitSteering = async (input: {
   // If weekly margin drops below min_weekly_profit_pct (default 55%), steer strictly to company profit
   if (
     config.weekly_guarantee_enabled &&
-    weeklyStat.total_wagered > 100_000n &&
+    weeklyStat.total_wagered > config.weekly_min_wagered_coins &&
     weeklyStat.house_kept_pct < config.min_weekly_profit_pct
   ) {
-    // Restrict payout to maximum 20% of stake or zero
-    const max_recovery_payout = (total_human_stake * 20n) / 100n;
+    // Restrict payout to the configured % of this round's stake.
+    const max_recovery_payout = percentOfCoins(
+      total_human_stake,
+      config.weekly_recovery_payout_cap_pct,
+    );
     const safeOptions = input.options.filter(
       (o) => (optionPayoutMap.get(o.id) ?? 0n) <= max_recovery_payout,
     );
@@ -450,7 +510,7 @@ export const evaluateHouseProfitSteering = async (input: {
   }
 
   // If there are players in profit, block options where they would win more!
-  if (netProfitableUsers.size > 0) {
+  if (config.anti_profit_exit_enabled && netProfitableUsers.size > 0) {
     const safeOptions = input.options.filter((o) => {
       // Check if any profitable user bet on this option
       const winningStake = human_bets
@@ -517,15 +577,17 @@ export const evaluateHouseProfitSteering = async (input: {
     if (netLoserIds.size > 0) {
       dynamicRtp += config.give_back_lost_pct / 100;
     }
-    const finalRtp = Math.min(0.80, Math.max(0.40, dynamicRtp));
+    const baseRtp = config.target_player_rtp_pct / 100;
+    const giveBackCeiling = Math.max(baseRtp, config.give_back_rtp_ceiling_pct / 100);
+    const finalRtp = Math.min(giveBackCeiling, Math.max(baseRtp, dynamicRtp));
 
     // Win rate = RTP / effective multiplier
     const finalRate = Math.min(0.75, Math.max(0.12, finalRtp / avgMultiplier));
 
-    const max_cap = config.max_daily_loss_coins / 10n;
-    const safeOptions = input.options.filter(
-      (o) => (optionPayoutMap.get(o.id) ?? 0n) <= max_cap,
-    );
+    const max_cap = roundPayoutCap(config);
+    const safeOptions = max_cap > 0n
+      ? input.options.filter((o) => (optionPayoutMap.get(o.id) ?? 0n) <= max_cap)
+      : input.options;
     const optionsToUse = safeOptions.length ? safeOptions : input.options;
 
     return {
@@ -546,7 +608,9 @@ export const evaluateHouseProfitSteering = async (input: {
     // Error < 0: house under target -> decrease RTP
     targetRtp += (error / 100) * 0.35;
   }
-  const clampedRtp = Math.min(0.60, Math.max(0.20, targetRtp));
+  const rtpFloor = Math.min(config.rtp_floor_pct, config.rtp_ceiling_pct) / 100;
+  const rtpCeiling = Math.max(config.rtp_floor_pct, config.rtp_ceiling_pct) / 100;
+  const clampedRtp = Math.min(rtpCeiling, Math.max(rtpFloor, targetRtp));
 
   // Win rate = RTP / effective multiplier
   const clampedWinRate = Math.min(
@@ -554,10 +618,10 @@ export const evaluateHouseProfitSteering = async (input: {
     Math.max(0.08, clampedRtp / avgMultiplier),
   );
 
-  const max_cap = config.max_daily_loss_coins / 10n;
-  const safeOptions = input.options.filter(
-    (o) => (optionPayoutMap.get(o.id) ?? 0n) <= max_cap,
-  );
+  const max_cap = roundPayoutCap(config);
+  const safeOptions = max_cap > 0n
+    ? input.options.filter((o) => (optionPayoutMap.get(o.id) ?? 0n) <= max_cap)
+    : input.options;
   const optionsToUse = safeOptions.length ? safeOptions : input.options;
 
   return {
