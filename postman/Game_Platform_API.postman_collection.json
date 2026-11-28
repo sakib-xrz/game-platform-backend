@@ -7,7 +7,7 @@
   },
   "item": [
     {
-      "name": "00 \u2014 Health",
+      "name": "00 — Health",
       "item": [
         {
           "name": "Live",
@@ -96,7 +96,7 @@
       ]
     },
     {
-      "name": "01 \u2014 Admin Auth",
+      "name": "01 — Admin Auth",
       "item": [
         {
           "name": "Admin Login",
@@ -443,7 +443,7 @@
       ]
     },
     {
-      "name": "02 \u2014 Admin Users & Policy",
+      "name": "02 — Admin Users & Policy",
       "item": [
         {
           "name": "GET Admin/Admin Users",
@@ -881,7 +881,7 @@
       ]
     },
     {
-      "name": "03 \u2014 Approvals",
+      "name": "03 — Approvals",
       "item": [
         {
           "name": "GET Admin/Approvals",
@@ -1150,7 +1150,7 @@
       ]
     },
     {
-      "name": "04 \u2014 Analytics",
+      "name": "04 — Analytics",
       "item": [
         {
           "name": "GET Analytics/Overview",
@@ -1352,7 +1352,7 @@
       ]
     },
     {
-      "name": "05 \u2014 Platform Apps",
+      "name": "05 — Platform Apps",
       "item": [
         {
           "name": "GET Admin/Platform Apps",
@@ -1721,7 +1721,7 @@
       ]
     },
     {
-      "name": "06 \u2014 Platform Users",
+      "name": "06 — Platform Users",
       "item": [
         {
           "name": "GET Admin/Platform Users",
@@ -1958,7 +1958,7 @@
       ]
     },
     {
-      "name": "07 \u2014 Wallets",
+      "name": "07 — Wallets",
       "item": [
         {
           "name": "Search Wallets",
@@ -2196,7 +2196,7 @@
       ]
     },
     {
-      "name": "08 \u2014 Integrations",
+      "name": "08 — Integrations",
       "item": [
         {
           "name": "Get Platform User Coins",
@@ -2532,7 +2532,7 @@
       ]
     },
     {
-      "name": "09 \u2014 Greedy",
+      "name": "09 — Greedy",
       "item": [
         {
           "name": "Player",
@@ -4599,7 +4599,7 @@
                       "key": "file",
                       "type": "file",
                       "src": "",
-                      "description": "PNG/JPEG/WebP \u2264 2MB"
+                      "description": "PNG/JPEG/WebP ≤ 2MB"
                     }
                   ]
                 }
@@ -4880,7 +4880,7 @@
       ]
     },
     {
-      "name": "10 \u2014 Greedy Classic",
+      "name": "10 — Greedy Classic",
       "item": [
         {
           "name": "Player",
@@ -6947,7 +6947,7 @@
                       "key": "file",
                       "type": "file",
                       "src": "",
-                      "description": "PNG/JPEG/WebP \u2264 2MB"
+                      "description": "PNG/JPEG/WebP ≤ 2MB"
                     }
                   ]
                 }
@@ -7228,7 +7228,7 @@
       ]
     },
     {
-      "name": "11 \u2014 Lucky 77",
+      "name": "11 — Lucky 77",
       "item": [
         {
           "name": "Player",
@@ -9295,7 +9295,7 @@
                       "key": "file",
                       "type": "file",
                       "src": "",
-                      "description": "PNG/JPEG/WebP \u2264 2MB"
+                      "description": "PNG/JPEG/WebP ≤ 2MB"
                     }
                   ]
                 }
@@ -9576,7 +9576,7 @@
       ]
     },
     {
-      "name": "12 \u2014 Teen Patti",
+      "name": "12 — Teen Patti",
       "item": [
         {
           "name": "Player",
@@ -11643,7 +11643,7 @@
                       "key": "file",
                       "type": "file",
                       "src": "",
-                      "description": "PNG/JPEG/WebP \u2264 2MB"
+                      "description": "PNG/JPEG/WebP ≤ 2MB"
                     }
                   ]
                 }
@@ -11918,6 +11918,659 @@
                   }
                 }
               ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "13 — House Profit Control",
+      "item": [
+        {
+          "name": "Overview",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/house-profit/overview?period=daily",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "house-profit",
+                "overview"
+              ],
+              "query": [
+                {
+                  "key": "period",
+                  "value": "daily"
+                }
+              ]
+            },
+            "description": "`GET /admin/games/house-profit/overview?period=daily`"
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Live steering status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/house-profit/live",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "house-profit",
+                "live"
+              ]
+            },
+            "description": "`GET /admin/games/house-profit/live`"
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get config",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/house-profit/config/greedy",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "house-profit",
+                "config",
+                "greedy"
+              ]
+            },
+            "description": "`GET /admin/games/house-profit/config/greedy`"
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Config history",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/house-profit/config/greedy/history",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "house-profit",
+                "config",
+                "greedy",
+                "history"
+              ]
+            },
+            "description": "`GET /admin/games/house-profit/config/greedy/history`"
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Request config change (approval)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/house-profit/config/greedy",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "house-profit",
+                "config",
+                "greedy"
+              ]
+            },
+            "description": "`PUT /admin/games/house-profit/config/greedy`",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"config\": {\n    \"max_daily_loss_coins\": \"2000000\",\n    \"big_wins_mode\": \"careful\"\n  },\n  \"reason\": \"Reduce exposure after weekend losses\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Apply approved change",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/house-profit/config/apply-approved",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "house-profit",
+                "config",
+                "apply-approved"
+              ]
+            },
+            "description": "`POST /admin/games/house-profit/config/apply-approved`",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approval_id\": \"{{approval_id}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Request restore from history",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/house-profit/config/greedy/restore",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "house-profit",
+                "config",
+                "greedy",
+                "restore"
+              ]
+            },
+            "description": "`POST /admin/games/house-profit/config/greedy/restore`",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"audit_log_id\": \"{{audit_log_id}}\",\n  \"reason\": \"Roll back previous change\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get bot policy",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/bot-policy/greedy",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "bot-policy",
+                "greedy"
+              ]
+            },
+            "description": "`GET /admin/games/bot-policy/greedy`"
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update bot policy",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/bot-policy/greedy",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "bot-policy",
+                "greedy"
+              ]
+            },
+            "description": "`PUT /admin/games/bot-policy/greedy`",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"policy\": {\n    \"min_bots_per_round\": 4\n  },\n  \"reason\": \"Fewer bots on quiet hours\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get player risk",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/player-risk/{{user_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "player-risk",
+                "{{user_id}}"
+              ]
+            },
+            "description": "`GET /admin/games/player-risk/{{user_id}}`"
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reset player risk",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Request-Id",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{admin_session_token}}",
+                "type": "text"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/admin/games/player-risk/{{user_id}}/reset",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "admin",
+                "games",
+                "player-risk",
+                "{{user_id}}",
+                "reset"
+              ]
+            },
+            "description": "`POST /admin/games/player-risk/{{user_id}}/reset`",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reset_cooling\": true,\n  \"reason\": \"Support ticket\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"API envelope\", function () {",
+                  "  const ct = pm.response.headers.get(\"Content-Type\") || \"\";",
+                  "  if (ct.includes(\"application/json\")) {",
+                  "    const json = pm.response.json();",
+                  "    pm.expect(json).to.have.property(\"success\");",
+                  "  }",
+                  "});"
+                ]
+              }
             }
           ]
         }

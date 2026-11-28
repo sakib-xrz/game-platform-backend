@@ -24,11 +24,21 @@ Errors:
 {
   "success": false,
   "statusCode": 400,
-  "message": "Error description",
-  "errors": { },
+  "code": "VALIDATION_FAILED",
+  "message": "Validation failed",
+  "errors": ["body.config.max_daily_loss_coins: Must be at least 1 coins"],
+  "fields": { "config.max_daily_loss_coins": ["Must be at least 1 coins"] },
+  "request_id": "6f1c…",
   "timestamp": "2026-08-23T16:00:00.000Z"
 }
 ```
+
+- `code` is stable and machine-readable; clients must branch on it, never on `message`.
+  The full list is `ERROR_CODES` in `src/errors/error-codes.ts`; the admin panel maps
+  every code to a Bangla explanation in `game-platform-frontend/lib/admin-errors-bn.ts`.
+  A test fails if any `AppError` message in `src/` has no code.
+- `fields` is present for validation errors: field path (without `body.`/`query.`) → messages.
+- `request_id` identifies the request in server logs; show it to users for support.
 
 Amounts and balances are always **integer strings** (no decimals), e.g. `"500"`.
 
@@ -215,6 +225,49 @@ Under `/admin/games/{game}/`:
 Greedy config create requires 8 options. Teen Patti requires 3 decks + `rake_bps`. Lucky 77 requires 3 options.
 
 High-risk actions (publish config, large wallet adjust, round cancel) use the approval workflow.
+
+Teen Patti configs also take `winner_payout_bps` (10001–30000, default 20000 = 2.00x);
+settlement, leaderboard and profit steering all use it.
+
+### House profit control (`/admin/games/house-profit`)
+
+| Method | Path | Permission | Notes |
+|--------|------|------------|-------|
+| GET | `overview?period=daily\|weekly\|monthly` | `game.read` | Per-game status `meeting_target`/`below_target`/`losing`/`no_bets`, `config_source`, chart. Business day = `BUSINESS_TIMEZONE` (default Asia/Dhaka). |
+| GET | `live` | `game.read` | Latest steering mode per game + mode counts today (Redis). |
+| GET | `config/:game_code` | `game.read` | `game_code` ∈ `default, greedy, greedy-classic, lucky-77, teen-patti`. Returns `{ source, inherited, updated_at, config }`. |
+| GET | `config/:game_code/history` | `game.read` | Audit entries of requested/applied changes. |
+| PUT | `config/:game_code` | `house_profit.manage` | Body `{ config?: Partial<settings>, reset_to_default?: true, reason }`. Validates the merged config and creates an approval (`house_profit.update`). Returns 202 `pending_approval`. |
+| POST | `config/apply-approved` | `house_profit.manage` | Body `{ approval_id }`. Requester only, after another admin approved. Rejected with `CONFIG_CHANGED_SINCE_REQUEST` if the config changed meanwhile. |
+| POST | `config/:game_code/restore` | `house_profit.manage` | Body `{ audit_log_id, reason }`. Requests (approval) the settings that were live before that change. |
+
+Settings: `target_house_profit_pct` + `target_player_rtp_pct` (must sum to 100), `max_daily_loss_coins` (≥1),
+`give_back_lost_pct`, `give_back_window_days`, `big_wins_mode` (`careful`=½, `balanced`, `open`=2× jackpot rates and round cap),
+`weekly_guarantee_enabled`, `min_weekly_profit_pct`, `anti_profit_exit_enabled`, `round_payout_cap_pct_of_daily_loss`,
+`weekly_recovery_payout_cap_pct`, `weekly_min_wagered_coins`, `rtp_floor_pct`, `rtp_ceiling_pct`, `give_back_rtp_ceiling_pct`.
+When the daily loss limit freezes payouts a critical ops alert `HOUSE_DAILY_LOSS_LIMIT_HIT` is raised once per game per day.
+
+### Bot policy (`/admin/games/bot-policy`)
+
+| Method | Path | Permission | Notes |
+|--------|------|------------|-------|
+| GET | `:game_code`, `:game_code/history` | `game.read` | Effective policy (game row → `default` row → built-in). |
+| PUT | `:game_code` | `house_profit.manage` | Body `{ policy?: Partial<policy>, reset_to_default?: true, reason }`. Applies within ~5s. |
+
+`enabled: false` disables bots **and** profit steering for that game (results become purely random).
+
+### Player risk (`/admin/games/player-risk`)
+
+| Method | Path | Permission | Notes |
+|--------|------|------------|-------|
+| GET | `:user_id` | `game.read` | Cooling, win streak, jackpot lock, lifetime totals, give-back window net. |
+| POST | `:user_id/reset` | `game.runtime.control` | Body `{ reset_cooling?, reset_win_streak?, reset_jackpot_lock?, reset_lifetime_net?, reason }`. |
+
+### Deploying these changes
+
+Run `npm run prisma:deploy` **before** starting the new API/worker build. New migrations:
+`20261128120000_daily_player_game_stats`, `20261128130000_house_profit_configurable_limits`,
+`20261128140000_teen_patti_winner_payout`.
 
 ---
 
