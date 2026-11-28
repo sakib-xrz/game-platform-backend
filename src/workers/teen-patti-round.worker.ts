@@ -736,6 +736,7 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
               {
                 user_id,
                 stake: user_stake,
+                bet_count: bets.length,
                 payout: 0n,
               },
             ],
@@ -906,6 +907,7 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
           {
             user_id,
             stake: user_stake,
+            bet_count: bets.length,
             payout: total_payout,
           },
         ],

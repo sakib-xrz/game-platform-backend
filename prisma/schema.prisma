@@ -1697,6 +1697,25 @@ model GameHouseProfitConfig {
   @@map("game_house_profit_configs")
 }
 
+/// One row per real player, per game, per business day. Source of truth for
+/// unique daily players and rolling give-back windows.
+model DailyPlayerGameStat {
+  id              String   @id @default(cuid())
+  user_id         String
+  game_code       String
+  stat_date       String
+  total_wagered   BigInt   @default(0)
+  total_paid_out  BigInt   @default(0)
+  total_bets      Int      @default(0)
+  created_at      DateTime @default(now())
+  updated_at      DateTime @default(now()) @updatedAt
+
+  @@unique([user_id, game_code, stat_date])
+  @@index([stat_date, game_code])
+  @@index([user_id, stat_date])
+  @@map("daily_player_game_stats")
+}
+
 model DailyGameHouseStat {
   id              String   @id @default(cuid())
   game_code       String

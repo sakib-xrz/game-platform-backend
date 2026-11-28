@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
   evaluateHouseProfitSteering,
   DEFAULT_HOUSE_PROFIT_CONFIG,
@@ -8,6 +8,10 @@ import type { BiasedOption, BiasedBetStake } from '@/modules/game-bot/biased-out
 import prisma from '@/lib/prisma';
 
 describe('Profit Steering Engine (60:40 Company vs Player)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   const options: BiasedOption[] = [
     { id: 'opt_apple', probability_weight: 100n, payout_numerator: 2n, payout_denominator: 1n },
     { id: 'opt_banana', probability_weight: 100n, payout_numerator: 5n, payout_denominator: 1n },
@@ -74,20 +78,24 @@ describe('Profit Steering Engine (60:40 Company vs Player)', () => {
   it('triggers CIRCUIT_BREAKER_EMERGENCY when daily loss limit is hit', async () => {
     const today = getTodayDateString();
 
-    // Mock daily stat with loss exceeding 3M coins
-    vi.spyOn(prisma.dailyGameHouseStat, 'findUnique').mockResolvedValueOnce({
-      id: 'stat_1',
-      game_code: 'greedy',
-      stat_date: today,
-      total_wagered: 1_000_000n,
-      total_paid_out: 4_500_000n,
-      house_profit: -3_500_000n, // Loss = 3.5M > 3M cap
-      house_kept_pct: -350,
-      total_bets: 100,
-      total_players: 5,
-      created_at: new Date(),
-      updated_at: new Date(),
-    } as any);
+    // Today's stat (single-date query) shows a loss exceeding the 3M cap.
+    vi.spyOn(prisma.dailyGameHouseStat, 'findMany').mockImplementation((async (args: any) => {
+      const dates: string[] = args?.where?.stat_date?.in ?? [];
+      if (dates.length !== 1) return [];
+      return [{
+        id: 'stat_1',
+        game_code: 'greedy',
+        stat_date: today,
+        total_wagered: 1_000_000n,
+        total_paid_out: 4_500_000n,
+        house_profit: -3_500_000n, // Loss = 3.5M > 3M cap
+        house_kept_pct: -350,
+        total_bets: 100,
+        total_players: 5,
+        created_at: new Date(),
+        updated_at: new Date(),
+      }];
+    }) as any);
 
     const bets: BiasedBetStake[] = [
       { user_id: 'human_1', option_id: 'opt_apple', amount: 1000n, is_bot: false },
@@ -145,22 +153,24 @@ describe('Profit Steering Engine (60:40 Company vs Player)', () => {
   it('triggers WEEKLY_GUARANTEE_RECOVERY when weekly margin falls below 55%', async () => {
     const today = getTodayDateString();
 
-    // Mock weekly stats with low margin (40% profit instead of target >= 55%)
-    vi.spyOn(prisma.dailyGameHouseStat, 'findMany').mockResolvedValueOnce([
-      {
+    // Weekly (7-date) query shows a low margin: 35% kept instead of >= 55%.
+    vi.spyOn(prisma.dailyGameHouseStat, 'findMany').mockImplementation((async (args: any) => {
+      const dates: string[] = args?.where?.stat_date?.in ?? [];
+      if (dates.length !== 7) return [];
+      return [{
         id: 'stat_week',
         game_code: 'greedy',
         stat_date: today,
         total_wagered: 10_000_000n,
         total_paid_out: 6_500_000n,
-        house_profit: 3_500_000n, // Kept 35% < 55%
+        house_profit: 3_500_000n,
         house_kept_pct: 35.0,
         total_bets: 500,
         total_players: 10,
         created_at: new Date(),
         updated_at: new Date(),
-      } as any,
-    ]);
+      }];
+    }) as any);
 
     const bets: BiasedBetStake[] = [
       { user_id: 'human_1', option_id: 'opt_apple', amount: 10_000n, is_bot: false },
@@ -198,7 +208,7 @@ describe('Profit Steering Engine (60:40 Company vs Player)', () => {
   });
 
   it('does not trip the circuit breaker at the start of a day with zero profit', async () => {
-    vi.spyOn(prisma.dailyGameHouseStat, 'findUnique').mockResolvedValueOnce(null);
+    vi.spyOn(prisma.dailyGameHouseStat, 'findMany').mockResolvedValue([] as any);
 
     const decision = await evaluateHouseProfitSteering({
       game_code: 'greedy',

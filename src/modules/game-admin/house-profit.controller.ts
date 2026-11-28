@@ -7,7 +7,9 @@ import {
   getRolling7DayHouseStat,
   getTodayDateString,
   DEFAULT_HOUSE_PROFIT_CONFIG,
+  ALL_GAMES_CODE,
 } from '@/modules/game-bot/profit-steering.service';
+import { dateRangeEndingAt } from '@/utils/business-date';
 import { logger } from '@/utils/logger';
 
 export class HouseProfitAdminController {
@@ -26,10 +28,10 @@ export class HouseProfitAdminController {
       const gameCodes = ['greedy', 'greedy-classic', 'lucky-77', 'teen-patti'];
 
       // 1. Fetch Today's Overall Stats
-      const todayOverall = await getDailyHouseStat('all', today);
+      const todayOverall = await getDailyHouseStat(ALL_GAMES_CODE, today);
 
       // 2. Fetch Rolling 7-day Overall Stats
-      const weeklyOverall = await getRolling7DayHouseStat('all', today);
+      const weeklyOverall = await getRolling7DayHouseStat(ALL_GAMES_CODE, today);
 
       // 3. Fetch By-Game Breakdown for Today
       const gameRows = await Promise.all(
@@ -75,32 +77,21 @@ export class HouseProfitAdminController {
         }),
       );
 
-      // 4. Fetch Daily History for Chart (Last 14 days)
-      const chartDates: string[] = [];
-      const end = new Date();
-      for (let i = 13; i >= 0; i--) {
-        const d = new Date(end);
-        d.setDate(d.getDate() - i);
-        chartDates.push(d.toISOString().slice(0, 10));
-      }
-
-      const dailyStats = await prisma.dailyGameHouseStat.findMany({
-        where: {
-          game_code: 'all',
-          stat_date: { in: chartDates },
-        },
-        orderBy: { stat_date: 'asc' },
+      // 4. Daily history for the chart (last 14 business days, all games).
+      const chartDates = dateRangeEndingAt(today, 14);
+      const dailyStats = await prisma.dailyGameHouseStat.groupBy({
+        by: ['stat_date'],
+        where: { stat_date: { in: chartDates }, game_code: { not: ALL_GAMES_CODE } },
+        _sum: { total_wagered: true, total_paid_out: true, total_bets: true, total_players: true },
       });
 
-      const dailyStatMap = new Map(dailyStats.map((s) => [s.stat_date, s]));
+      const dailyStatMap = new Map(dailyStats.map((s) => [s.stat_date, s._sum]));
       const chartData = chartDates.map((date) => {
         const row = dailyStatMap.get(date);
         const wagered = row?.total_wagered ?? 0n;
         const paid_out = row?.total_paid_out ?? 0n;
-        const profit = row?.house_profit ?? 0n;
-        const kept_pct = row?.house_kept_pct ?? 0;
-        const bets = row?.total_bets ?? 0;
-        const players = row?.total_players ?? 0;
+        const profit = wagered - paid_out;
+        const kept_pct = wagered > 0n ? (Number(profit) / Number(wagered)) * 100 : 0;
 
         return {
           date,
@@ -108,8 +99,8 @@ export class HouseProfitAdminController {
           paid_out: paid_out.toString(),
           house_profit: profit.toString(),
           house_kept_pct: Number(kept_pct.toFixed(1)),
-          bets,
-          players,
+          bets: row?.total_bets ?? 0,
+          players: row?.total_players ?? 0,
           is_profit: profit >= 0n,
         };
       });

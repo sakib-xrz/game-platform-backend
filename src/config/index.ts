@@ -74,6 +74,8 @@ const config = {
     process.env.PLAYER_TOKEN_SESSION_GRACE_SECONDS,
     24 * 60 * 60,
   ),
+  /** Time zone that defines the business day for profit stats and limits. */
+  business_timezone: process.env.BUSINESS_TIMEZONE?.trim() || 'Asia/Dhaka',
   worker_instance_id:
     process.env.WORKER_INSTANCE_ID || `greedy-worker-${process.pid}`,
   worker_health_port: parsePositiveInt(

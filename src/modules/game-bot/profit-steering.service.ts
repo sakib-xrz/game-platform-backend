@@ -1,8 +1,10 @@
-import type { Prisma } from '@/generated/prisma/client';
+import { randomUUID } from 'node:crypto';
+import { Prisma } from '@/generated/prisma/client';
 import prisma from '@/lib/prisma';
 import { isBotUserIdSync } from '@/modules/game-bot/bot-identity';
 import type { BiasedBetStake, BiasedOption } from '@/modules/game-bot/biased-outcome';
 import { logger } from '@/utils/logger';
+import { businessDateString, dateRangeEndingAt } from '@/utils/business-date';
 
 export type BigWinsMode = 'careful' | 'balanced' | 'open';
 
@@ -32,10 +34,11 @@ export const DEFAULT_HOUSE_PROFIT_CONFIG: HouseProfitConfigData = {
   min_weekly_profit_pct: 55.0,
 };
 
-/** Get today's ISO date string YYYY-MM-DD */
-export const getTodayDateString = (now = new Date()): string => {
-  return now.toISOString().slice(0, 10);
-};
+/** Today's business date (YYYY-MM-DD, Asia/Dhaka by default). */
+export const getTodayDateString = (now = new Date()): string => businessDateString(now);
+
+/** Aggregate key that means "every game together". */
+export const ALL_GAMES_CODE = 'all';
 
 /** Load house profit configuration for a specific game, falling back to 'default' */
 export const getGameHouseProfitConfig = async (
@@ -80,112 +83,128 @@ export type DailyHouseFinancialSummary = {
   total_players: number;
 };
 
-/** Load daily financial summary for today */
-export const getDailyHouseStat = async (
-  game_code: string,
-  stat_date: string = getTodayDateString(),
-): Promise<DailyHouseFinancialSummary> => {
-  try {
-    const row = await prisma.dailyGameHouseStat.findUnique({
-      where: {
-        game_code_stat_date: {
-          game_code,
-          stat_date,
-        },
-      },
-    });
-
-    if (!row) {
-      return {
-        total_wagered: 0n,
-        total_paid_out: 0n,
-        house_profit: 0n,
-        house_kept_pct: 0,
-        total_bets: 0,
-        total_players: 0,
-      };
-    }
-
-    return {
-      total_wagered: row.total_wagered,
-      total_paid_out: row.total_paid_out,
-      house_profit: row.house_profit,
-      house_kept_pct: row.house_kept_pct,
-      total_bets: row.total_bets,
-      total_players: row.total_players,
-    };
-  } catch (error) {
-    logger.error('Failed to load DailyGameHouseStat', { error, game_code, stat_date });
-    return {
-      total_wagered: 0n,
-      total_paid_out: 0n,
-      house_profit: 0n,
-      house_kept_pct: 0,
-      total_bets: 0,
-      total_players: 0,
-    };
-  }
+const EMPTY_SUMMARY: DailyHouseFinancialSummary = {
+  total_wagered: 0n,
+  total_paid_out: 0n,
+  house_profit: 0n,
+  house_kept_pct: 0,
+  total_bets: 0,
+  total_players: 0,
 };
 
-/** Load rolling 7-day financial summary */
-export const getRolling7DayHouseStat = async (
+const keptPct = (wagered: bigint, paid_out: bigint): number =>
+  wagered > 0n ? (Number(wagered - paid_out) / Number(wagered)) * 100 : 0;
+
+/**
+ * Per-game stat rows only. The legacy 'all' rows are no longer written: the
+ * all-games figure is always the sum of the per-game rows, which removes the
+ * single hot row every settlement used to fight over.
+ */
+const gameCodeFilter = (game_code: string) =>
+  game_code === ALL_GAMES_CODE
+    ? { game_code: { not: ALL_GAMES_CODE } }
+    : { game_code };
+
+/** Unique real players across the given dates (and game, unless 'all'). */
+const countUniquePlayers = async (
   game_code: string,
-  endDate: string = getTodayDateString(),
+  stat_dates: string[],
+): Promise<number> => {
+  const rows = await prisma.dailyPlayerGameStat.findMany({
+    where: { stat_date: { in: stat_dates }, ...gameCodeFilter(game_code) },
+    select: { user_id: true },
+    distinct: ['user_id'],
+  });
+  return rows.length;
+};
+
+/** Sum house stats for a game (or 'all') over a set of business dates. */
+export const getHouseStatForDates = async (
+  game_code: string,
+  stat_dates: string[],
 ): Promise<DailyHouseFinancialSummary> => {
   try {
-    // Generate dates for the last 7 days inclusive
-    const dates: string[] = [];
-    const end = new Date(endDate);
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(end);
-      d.setDate(d.getDate() - i);
-      dates.push(d.toISOString().slice(0, 10));
-    }
-
     const rows = await prisma.dailyGameHouseStat.findMany({
-      where: {
-        game_code,
-        stat_date: { in: dates },
-      },
+      where: { stat_date: { in: stat_dates }, ...gameCodeFilter(game_code) },
     });
+    if (!rows.length) return { ...EMPTY_SUMMARY };
 
     let total_wagered = 0n;
     let total_paid_out = 0n;
     let total_bets = 0;
-    let total_players = 0;
-
+    let legacy_players = 0;
     for (const row of rows) {
       total_wagered += row.total_wagered;
       total_paid_out += row.total_paid_out;
       total_bets += row.total_bets;
-      total_players = Math.max(total_players, row.total_players);
+      legacy_players = Math.max(legacy_players, row.total_players);
     }
 
-    const house_profit = total_wagered - total_paid_out;
-    const house_kept_pct =
-      total_wagered > 0n
-        ? (Number(house_profit) / Number(total_wagered)) * 100
-        : 0;
+    // Days recorded before per-player stats existed only have the old
+    // per-row player figure, so never report fewer than that.
+    const unique_players = await countUniquePlayers(game_code, stat_dates).catch(() => 0);
 
     return {
       total_wagered,
       total_paid_out,
-      house_profit,
-      house_kept_pct,
+      house_profit: total_wagered - total_paid_out,
+      house_kept_pct: keptPct(total_wagered, total_paid_out),
       total_bets,
-      total_players,
+      total_players: Math.max(unique_players, legacy_players),
     };
   } catch (error) {
-    logger.error('Failed to load Rolling7DayHouseStat', { error, game_code, endDate });
-    return {
-      total_wagered: 0n,
-      total_paid_out: 0n,
-      house_profit: 0n,
-      house_kept_pct: 0,
-      total_bets: 0,
-      total_players: 0,
-    };
+    logger.error('Failed to load house stats', { error, game_code, stat_dates });
+    return { ...EMPTY_SUMMARY };
   }
+};
+
+/** Load the financial summary of one business day. */
+export const getDailyHouseStat = async (
+  game_code: string,
+  stat_date: string = getTodayDateString(),
+): Promise<DailyHouseFinancialSummary> => getHouseStatForDates(game_code, [stat_date]);
+
+/** Load the financial summary of the last `days` business days (inclusive). */
+export const getRollingHouseStat = async (
+  game_code: string,
+  days: number,
+  end_date: string = getTodayDateString(),
+): Promise<DailyHouseFinancialSummary> =>
+  getHouseStatForDates(game_code, dateRangeEndingAt(end_date, days));
+
+/** Load rolling 7-day financial summary */
+export const getRolling7DayHouseStat = async (
+  game_code: string,
+  end_date: string = getTodayDateString(),
+): Promise<DailyHouseFinancialSummary> => getRollingHouseStat(game_code, 7, end_date);
+
+/** Net result (payout - wagered) of each player over the last `days` business days. */
+export const getPlayerWindowNet = async (
+  user_ids: string[],
+  days: number,
+  end_date: string = getTodayDateString(),
+): Promise<Map<string, bigint>> => {
+  const result = new Map<string, bigint>();
+  if (!user_ids.length) return result;
+  try {
+    const rows = await prisma.dailyPlayerGameStat.groupBy({
+      by: ['user_id'],
+      where: {
+        user_id: { in: user_ids },
+        stat_date: { in: dateRangeEndingAt(end_date, days) },
+      },
+      _sum: { total_wagered: true, total_paid_out: true },
+    });
+    for (const row of rows) {
+      result.set(
+        row.user_id,
+        (row._sum.total_paid_out ?? 0n) - (row._sum.total_wagered ?? 0n),
+      );
+    }
+  } catch (error) {
+    logger.warn('Failed to load player give-back window', { error });
+  }
+  return result;
 };
 
 export type RecordSettlementStatsInput = {
@@ -195,111 +214,110 @@ export type RecordSettlementStatsInput = {
     user_id: string;
     stake: bigint;
     payout: bigint;
+    /** Number of individual bets behind this stake (defaults to 1). */
+    bet_count?: number;
   }>;
 };
 
+type StatsClient = Prisma.TransactionClient | typeof prisma;
+
 /**
- * Record settled financials into DailyGameHouseStat and GamePlayerRiskState.
- * Updates both game-specific and 'all' aggregated daily stats.
+ * Record settled financials into DailyPlayerGameStat, DailyGameHouseStat and
+ * GamePlayerRiskState. Every write is a single atomic upsert/increment, so
+ * concurrent settlements can never overwrite each other's totals.
  */
 export const recordSettledRoundFinancials = async (
   input: RecordSettlementStatsInput,
-  tx: Prisma.TransactionClient | typeof prisma = prisma,
+  tx: StatsClient = prisma,
 ): Promise<void> => {
   const humans = input.human_bets.filter((b) => !isBotUserIdSync(b.user_id));
   if (!humans.length) return;
 
   const stat_date = getTodayDateString();
-  const total_wagered = humans.reduce((sum, b) => sum + b.stake, 0n);
-  const total_paid_out = humans.reduce((sum, b) => sum + b.payout, 0n);
-  const house_profit = total_wagered - total_paid_out;
-  const human_user_ids = [...new Set(humans.map((b) => b.user_id))];
 
-  // Helper to upsert a daily stat row
-  const updateDailyStat = async (gameKey: string) => {
-    const existing = await tx.dailyGameHouseStat.findUnique({
-      where: {
-        game_code_stat_date: {
-          game_code: gameKey,
-          stat_date,
-        },
-      },
-    });
-
-    const newWagered = (existing?.total_wagered ?? 0n) + total_wagered;
-    const newPaidOut = (existing?.total_paid_out ?? 0n) + total_paid_out;
-    const newProfit = newWagered - newPaidOut;
-    const newKeptPct =
-      newWagered > 0n ? (Number(newProfit) / Number(newWagered)) * 100 : 0;
-    const newBets = (existing?.total_bets ?? 0) + humans.length;
-    const newPlayers = Math.max(existing?.total_players ?? 0, human_user_ids.length);
-
-    await tx.dailyGameHouseStat.upsert({
-      where: {
-        game_code_stat_date: {
-          game_code: gameKey,
-          stat_date,
-        },
-      },
-      create: {
-        game_code: gameKey,
-        stat_date,
-        total_wagered: newWagered,
-        total_paid_out: newPaidOut,
-        house_profit: newProfit,
-        house_kept_pct: newKeptPct,
-        total_bets: newBets,
-        total_players: newPlayers,
-      },
-      update: {
-        total_wagered: newWagered,
-        total_paid_out: newPaidOut,
-        house_profit: newProfit,
-        house_kept_pct: newKeptPct,
-        total_bets: newBets,
-        total_players: newPlayers,
-      },
-    });
-  };
-
-  await updateDailyStat(input.game_code);
-  await updateDailyStat('all');
-
-  // Update lifetime & rolling 8-day P&L for each human player
+  // Merge multiple entries for the same player into one.
+  const per_user = new Map<string, { stake: bigint; payout: bigint; bets: number }>();
   for (const bet of humans) {
-    const userRisk = await tx.gamePlayerRiskState.findUnique({
-      where: { user_id: bet.user_id },
-    });
+    const current = per_user.get(bet.user_id) ?? { stake: 0n, payout: 0n, bets: 0 };
+    current.stake += bet.stake;
+    current.payout += bet.payout;
+    current.bets += Math.max(1, bet.bet_count ?? 1);
+    per_user.set(bet.user_id, current);
+  }
 
-    const lifetime_wagered = (userRisk?.lifetime_wagered ?? 0n) + bet.stake;
-    const lifetime_payout = (userRisk?.lifetime_payout ?? 0n) + bet.payout;
-    const lifetime_net_profit = lifetime_payout - lifetime_wagered;
+  let total_wagered = 0n;
+  let total_paid_out = 0n;
+  let total_bets = 0;
+  let new_players = 0;
 
-    const rolling_8d_wagered = (userRisk?.rolling_8d_wagered ?? 0n) + bet.stake;
-    const rolling_8d_payout = (userRisk?.rolling_8d_payout ?? 0n) + bet.payout;
-    const rolling_8d_net_profit = rolling_8d_payout - rolling_8d_wagered;
+  for (const [user_id, totals] of per_user) {
+    total_wagered += totals.stake;
+    total_paid_out += totals.payout;
+    total_bets += totals.bets;
+
+    const rows = await tx.$queryRaw<Array<{ inserted: boolean }>>(Prisma.sql`
+      INSERT INTO daily_player_game_stats AS t (
+        id, user_id, game_code, stat_date,
+        total_wagered, total_paid_out, total_bets, created_at, updated_at
+      )
+      VALUES (
+        ${randomUUID()}, ${user_id}, ${input.game_code}, ${stat_date},
+        ${totals.stake}, ${totals.payout}, ${totals.bets},
+        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+      )
+      ON CONFLICT (user_id, game_code, stat_date) DO UPDATE SET
+        total_wagered = t.total_wagered + EXCLUDED.total_wagered,
+        total_paid_out = t.total_paid_out + EXCLUDED.total_paid_out,
+        total_bets = t.total_bets + EXCLUDED.total_bets,
+        updated_at = CURRENT_TIMESTAMP
+      RETURNING (xmax = 0) AS inserted
+    `);
+    if (rows[0]?.inserted) new_players += 1;
 
     await tx.gamePlayerRiskState.upsert({
-      where: { user_id: bet.user_id },
+      where: { user_id },
       create: {
-        user_id: bet.user_id,
-        lifetime_wagered,
-        lifetime_payout,
-        lifetime_net_profit,
-        rolling_8d_wagered,
-        rolling_8d_payout,
-        rolling_8d_net_profit,
+        user_id,
+        lifetime_wagered: totals.stake,
+        lifetime_payout: totals.payout,
+        lifetime_net_profit: totals.payout - totals.stake,
       },
       update: {
-        lifetime_wagered,
-        lifetime_payout,
-        lifetime_net_profit,
-        rolling_8d_wagered,
-        rolling_8d_payout,
-        rolling_8d_net_profit,
+        lifetime_wagered: { increment: totals.stake },
+        lifetime_payout: { increment: totals.payout },
+        lifetime_net_profit: { increment: totals.payout - totals.stake },
       },
     });
   }
+
+  const house_profit = total_wagered - total_paid_out;
+  await tx.$executeRaw(Prisma.sql`
+    INSERT INTO daily_game_house_stats AS t (
+      id, game_code, stat_date, total_wagered, total_paid_out, house_profit,
+      house_kept_pct, total_bets, total_players, created_at, updated_at
+    )
+    VALUES (
+      ${randomUUID()}, ${input.game_code}, ${stat_date},
+      ${total_wagered}, ${total_paid_out}, ${house_profit},
+      ${keptPct(total_wagered, total_paid_out)}, ${total_bets}, ${new_players},
+      CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+    )
+    ON CONFLICT (game_code, stat_date) DO UPDATE SET
+      total_wagered = t.total_wagered + EXCLUDED.total_wagered,
+      total_paid_out = t.total_paid_out + EXCLUDED.total_paid_out,
+      house_profit = (t.total_wagered + EXCLUDED.total_wagered)
+        - (t.total_paid_out + EXCLUDED.total_paid_out),
+      house_kept_pct = CASE
+        WHEN t.total_wagered + EXCLUDED.total_wagered > 0 THEN
+          ((t.total_wagered + EXCLUDED.total_wagered)
+            - (t.total_paid_out + EXCLUDED.total_paid_out))::float8
+          / (t.total_wagered + EXCLUDED.total_wagered)::float8 * 100
+        ELSE 0
+      END,
+      total_bets = t.total_bets + EXCLUDED.total_bets,
+      total_players = t.total_players + EXCLUDED.total_players,
+      updated_at = CURRENT_TIMESTAMP
+  `);
 };
 
 export type SteeringDecision = {
@@ -475,10 +493,12 @@ export const evaluateHouseProfitSteering = async (input: {
 
   // 4. GIVE-BACK TO NET LOSERS & SURPLUS RETENTION BOOST
   // Active when house is in profit surplus (profit % >= target) OR players in this round have net losses
+  const windowNet = await getPlayerWindowNet(human_ids, config.give_back_window_days);
   const netLoserIds = new Set<string>();
   for (const uid of human_ids) {
     const state = playerStateMap.get(uid);
-    if (state && (state.lifetime_net_profit < 0n || state.rolling_8d_net_profit < 0n)) {
+    const window_net = windowNet.get(uid) ?? 0n;
+    if ((state && state.lifetime_net_profit < 0n) || window_net < 0n) {
       netLoserIds.add(uid);
     }
   }
