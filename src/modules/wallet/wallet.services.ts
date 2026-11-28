@@ -9,6 +9,18 @@ import type { AdminAdjustWalletBody } from './wallet.validation';
 import type { WalletBalanceUpdatedPayload } from './wallet.types';
 import type { AdminAuditContext } from '@/modules/admin/admin.services';
 import { createPendingApproval, markApprovalApplied, verifyApprovalPayloadHash } from '@/modules/admin/admin-approval.services';
+import { getUserWalletContext } from '@/modules/platform-integration/seamless-wallet.services';
+import { SeamlessWalletClient, type SeamlessAppConfig } from '@/modules/platform-integration/seamless-wallet.client';
+import {
+  ADMIN_ADJUSTMENT_GAME_CODE,
+  dispatchSeamlessCreditNow,
+  enqueueSeamlessCredit,
+  journalSeamlessDebit,
+  markSeamlessDebitCompleted,
+  markSeamlessDebitHostConfirmed,
+  markSeamlessDebitRejected,
+  seamlessKeys,
+} from '@/modules/platform-integration/seamless-transfer.services';
 
 const DEFAULT_CURRENCY_CODE = 'COIN';
 
@@ -174,6 +186,7 @@ type AdminWalletRow = {
   external_user_id: string | null;
   app_id: string | null;
   app_name: string | null;
+  wallet_mode: string | null;
 };
 
 /**
@@ -202,7 +215,7 @@ const listAdminWallets = async (search = '', page = 1, limit = 20, platform_app_
     prisma.$queryRaw<AdminWalletRow[]>`
       SELECT w.id, w.user_id, w.balance, w.version, w.created_at, w.updated_at,
              c.code AS currency_code, c.name AS currency_name, c.symbol AS currency_symbol,
-             pu.display_name, pu.external_user_id, pa.id AS app_id, pa.app_name
+             pu.display_name, pu.external_user_id, pa.id AS app_id, pa.app_name, pa.wallet_mode
       ${from}
       WHERE ${where}
       ORDER BY w.updated_at DESC, w.user_id ASC
@@ -219,7 +232,7 @@ const listAdminWallets = async (search = '', page = 1, limit = 20, platform_app_
     updated_at: row.updated_at,
     currency: { code: row.currency_code, name: row.currency_name, symbol: row.currency_symbol },
     player: row.external_user_id
-      ? { display_name: row.display_name, external_user_id: row.external_user_id, app_id: row.app_id, app_name: row.app_name }
+      ? { display_name: row.display_name, external_user_id: row.external_user_id, app_id: row.app_id, app_name: row.app_name, wallet_mode: row.wallet_mode }
       : null,
   }));
   return { items, total: Number(counted[0]?.total ?? 0), ...pagination };
@@ -230,7 +243,22 @@ const adminAdjustWallet = async (payload: AdminAdjustWalletBody, context: AdminA
   const amount = payload.direction === 'debit' || (!payload.direction && payload.amount.startsWith('-')) ? -unsigned_amount : unsigned_amount;
   if (amount === 0n) throw new AppError(httpStatus.BAD_REQUEST, 'amount cannot be zero');
 
-  return prisma.$transaction(async (tx) => {
+  // Seamless players: their real coins live in the host app's wallet and the
+  // local wallet is a mirror, so the host must change too. A debit is taken
+  // from the host first (it may refuse: insufficient balance); a credit is
+  // journaled in the same transaction and delivered until the host accepts.
+  const adjustment_id = randomUUID();
+  const host_key = seamlessKeys.adminAdjustment(adjustment_id);
+  const player = await getUserWalletContext(payload.user_id);
+  const host = player.isSeamless && player.platformApp && player.externalUserId
+    ? { app: player.platformApp, external_user_id: player.externalUserId }
+    : null;
+  let host_debit: { balanceAfter?: bigint; txId?: string } | null = null;
+  if (host && amount < 0n && (await appliesWithoutApproval(payload, context, unsigned_amount))) {
+    host_debit = await debitHostForAdjustment(host, { key: host_key, adjustment_id, user_id: payload.user_id, amount: unsigned_amount, reason: payload.reason });
+  }
+
+  const result = await prisma.$transaction(async (tx) => {
     const currency = await getCurrency(tx);
     const wallet = await tx.wallet.findUnique({ where: { user_id_currency_id: { user_id: payload.user_id, currency_id: currency.id } }, include: { currency: true } });
     if (!wallet) throw new AppError(httpStatus.NOT_FOUND, 'Player wallet not found for user ID');
@@ -250,7 +278,14 @@ const adminAdjustWallet = async (payload: AdminAdjustWalletBody, context: AdminA
       const approved = approval.payload as { user_id?: string; direction?: string; amount?: string; reason?: string; ticket_reference?: string | null };
       if (approved.user_id !== payload.user_id || approved.direction !== (amount > 0n ? 'credit' : 'debit') || approved.amount !== unsigned_amount.toString() || approved.reason !== payload.reason || (approved.ticket_reference ?? null) !== (payload.ticket_reference ?? null)) throw new AppError(httpStatus.CONFLICT, 'Wallet adjustment does not match the approved request');
     }
-    const balance_after = wallet.balance + amount;
+    if (host && amount < 0n && !host_debit) {
+      // The approval policy changed between the check above and now; nothing was taken from the host.
+      throw new AppError(httpStatus.CONFLICT, 'Wallet balance changed; retry the adjustment');
+    }
+    // After a host debit the host's figure is the truth; otherwise move the mirror by the amount.
+    const balance_after = host_debit
+      ? (host_debit.balanceAfter ?? (wallet.balance + amount < 0n ? 0n : wallet.balance + amount))
+      : wallet.balance + amount;
     if (balance_after < 0n) {
       throw new AppError(httpStatus.BAD_REQUEST, 'Wallet balance cannot become negative');
     }
@@ -265,6 +300,7 @@ const adminAdjustWallet = async (payload: AdminAdjustWalletBody, context: AdminA
 
     const ledger = await tx.walletLedger.create({
       data: {
+        id: adjustment_id,
         wallet_id: wallet.id,
         user_id: payload.user_id,
         type: amount > 0n ? WalletLedgerType.admin_credit : WalletLedgerType.admin_debit,
@@ -272,7 +308,12 @@ const adminAdjustWallet = async (payload: AdminAdjustWalletBody, context: AdminA
         balance_before: wallet.balance,
         balance_after,
         reference_type: 'admin_adjustment',
-        metadata: { reason: payload.reason, direction: amount > 0n ? 'credit' : 'debit', ticket_reference: payload.ticket_reference ?? null },
+        metadata: {
+          reason: payload.reason,
+          direction: amount > 0n ? 'credit' : 'debit',
+          ticket_reference: payload.ticket_reference ?? null,
+          ...(host ? { host_app_id: host.app.id, host_key, host_tx_id: host_debit?.txId ?? null } : {}),
+        },
       },
     });
 
@@ -316,9 +357,80 @@ const adminAdjustWallet = async (payload: AdminAdjustWalletBody, context: AdminA
       },
     });
 
+    if (host && amount > 0n) {
+      await enqueueSeamlessCredit(
+        tx,
+        { platform_app_id: host.app.id, external_user_id: host.external_user_id },
+        { idempotency_key: host_key, type: 'admin_adjustment', user_id: payload.user_id, amount, game_code: ADMIN_ADJUSTMENT_GAME_CODE, round_id: null, reference_id: adjustment_id },
+      );
+    }
+
     if (payload.approval_id) await markApprovalApplied(tx, payload.approval_id, context);
     return { status: 'applied' as const, wallet: updated, ledger };
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  // If this transaction failed after a host debit, the reconciler finds the
+  // debit without its ledger row and gives the coins back to the host.
+
+  if (result.status !== 'applied' || !host) return { ...result, host_sync: 'not_needed' as const };
+  if (amount < 0n) {
+    await markSeamlessDebitCompleted(host_key);
+    return { ...result, host_sync: 'confirmed' as const, host_app_name: host.app.app_name };
+  }
+  await dispatchSeamlessCreditNow(host_key);
+  const transfer = await prisma.seamlessWalletTransfer.findUnique({ where: { idempotency_key: host_key }, select: { status: true } });
+  return {
+    ...result,
+    host_sync: transfer?.status === 'completed' ? ('confirmed' as const) : ('pending' as const),
+    host_app_name: host.app.app_name,
+  };
+};
+
+/** Same rule the transaction applies: will this adjustment run now rather than wait for approval? */
+const appliesWithoutApproval = async (payload: AdminAdjustWalletBody, context: AdminAuditContext, unsigned_amount: bigint) => {
+  if (payload.approval_id || isApprovalExempt(context.actor_role)) return true;
+  const policy = await prisma.adminPolicy.findUnique({ where: { code: 'default' }, select: { wallet_adjustment_threshold: true } });
+  return unsigned_amount < (policy?.wallet_adjustment_threshold ?? 10000n);
+};
+
+/**
+ * Takes an admin debit from the host wallet before the local transaction.
+ * Journaled first, so a debit the host took but we never recorded is found
+ * by the reconciler and given back.
+ */
+const debitHostForAdjustment = async (
+  host: { app: SeamlessAppConfig; external_user_id: string },
+  params: { key: string; adjustment_id: string; user_id: string; amount: bigint; reason: string },
+) => {
+  await journalSeamlessDebit({
+    idempotency_key: params.key,
+    platform_app_id: host.app.id,
+    user_id: params.user_id,
+    external_user_id: host.external_user_id,
+    amount: params.amount,
+    game_code: ADMIN_ADJUSTMENT_GAME_CODE,
+    round_id: null,
+    bet_id: params.adjustment_id,
+    type: 'admin_adjustment',
+  });
+  try {
+    const result = await SeamlessWalletClient.debitRemoteBet(host.app, {
+      externalUserId: host.external_user_id,
+      amount: params.amount,
+      idempotencyKey: params.key,
+      gameCode: ADMIN_ADJUSTMENT_GAME_CODE,
+      type: 'admin_adjustment',
+      reason: params.reason,
+    });
+    await markSeamlessDebitHostConfirmed(params.key, result);
+    return result;
+  } catch (error) {
+    // 400/403 are definitive refusals (insufficient balance, wallet locked):
+    // nothing was taken. Anything else stays pending for the reconciler.
+    if (error instanceof AppError && (error.statusCode === httpStatus.BAD_REQUEST || error.statusCode === httpStatus.FORBIDDEN)) {
+      await markSeamlessDebitRejected(params.key, error.message);
+    }
+    throw error;
+  }
 };
 
 export const creditPlatformPurchase = async (

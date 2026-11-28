@@ -151,7 +151,7 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
   [/^(Invalid betting option|Invalid betting deck|Bet amount is not an enabled chip denomination|You can back only one option per round)$/, 'BET_INVALID'],
   [/^Bet must be between /, 'BET_AMOUNT_OUT_OF_RANGE'],
   [/^Maximum round bet limit exceeded$/, 'BET_ROUND_LIMIT'],
-  [/^Wallet balance changed; retry the bet$/, 'WALLET_BUSY_RETRY'],
+  [/^Wallet balance changed; retry the (bet|adjustment)$/, 'WALLET_BUSY_RETRY'],
   [/^Insufficient wallet balance/, 'INSUFFICIENT_BALANCE'],
   [/^Wallet balance cannot become negative$/, 'WALLET_NEGATIVE'],
   [/^amount cannot be zero$/, 'AMOUNT_ZERO'],

@@ -26,7 +26,10 @@ import { SeamlessAppConfig, SeamlessWalletClient } from './seamless-wallet.clien
  * timeout, crash), the reconciler detects the orphan and queues a reversal.
  */
 
-export type SeamlessCreditType = 'game_payout' | 'game_refund';
+export type SeamlessCreditType = 'game_payout' | 'game_refund' | 'admin_adjustment';
+
+/** game_code used on journal rows for admin balance adjustments (not a game). */
+export const ADMIN_ADJUSTMENT_GAME_CODE = 'ADMIN';
 
 export const seamlessKeys = {
   betDebit: (bet_id: string) => `game-bet:${bet_id}`,
@@ -35,6 +38,8 @@ export const seamlessKeys = {
     `game-payout:${round_id}:${user_id}`,
   roundRefund: (round_id: string, user_id: string) =>
     `game-refund:${round_id}:${user_id}`,
+  /** Admin coin adjustment; the id is the wallet ledger row's id. */
+  adminAdjustment: (adjustment_id: string) => `admin-adjust:${adjustment_id}`,
 };
 
 const DISPATCH_BATCH = 25;
@@ -226,7 +231,7 @@ const deliverCredit = async (row: TransferRow): Promise<boolean> => {
         externalUserId: row.external_user_id,
         amount: row.amount,
         idempotencyKey: row.idempotency_key,
-        type: row.type as 'game_payout' | 'game_refund',
+        type: row.type as SeamlessCreditType,
         gameCode: row.game_code,
         roundId: row.round_id ?? undefined,
       },
@@ -249,7 +254,7 @@ const deliverCredit = async (row: TransferRow): Promise<boolean> => {
       app,
       row.user_id,
       row.external_user_id,
-      row.type === 'game_payout' ? 'seamless_payout' : 'seamless_refund',
+      row.type === 'game_payout' ? 'seamless_payout' : row.type === 'admin_adjustment' ? 'admin_adjustment' : 'seamless_refund',
     );
     logger.info('seamless_credit_delivered', {
       idempotency_key: row.idempotency_key,
@@ -310,8 +315,10 @@ export async function journalSeamlessDebit(params: {
   external_user_id: string;
   amount: bigint;
   game_code: string;
-  round_id: string;
+  round_id: string | null;
   bet_id: string;
+  /** Host transaction type; bets by default, 'admin_adjustment' for admin debits. */
+  type?: string;
 }): Promise<void> {
   await prisma.seamlessWalletTransfer.createMany({
     data: [
@@ -319,7 +326,7 @@ export async function journalSeamlessDebit(params: {
         id: randomUUID(),
         idempotency_key: params.idempotency_key,
         direction: SeamlessTransferDirection.debit,
-        type: 'game_bet',
+        type: params.type ?? 'game_bet',
         status: SeamlessTransferStatus.pending,
         platform_app_id: params.platform_app_id,
         user_id: params.user_id,
@@ -369,6 +376,9 @@ export async function markSeamlessDebitRejected(
 const betExists = async (game_code: string, bet_id: string): Promise<boolean> => {
   const where = { where: { id: bet_id }, select: { id: true } } as const;
   switch (game_code) {
+    // Admin debit: committed when its wallet ledger row exists.
+    case ADMIN_ADJUSTMENT_GAME_CODE:
+      return Boolean(await prisma.walletLedger.findUnique(where));
     case 'GREEDY':
       return Boolean(await prisma.greedyBet.findUnique(where));
     case 'GREEDY_CLASSIC':
@@ -528,6 +538,18 @@ const debitSelect = {
   created_at: true,
   attempt_count: true,
 } as const;
+
+/** Close a committed debit journal row by its key (best-effort; reconciler is the fallback). */
+export async function markSeamlessDebitCompleted(idempotency_key: string): Promise<void> {
+  try {
+    await prisma.seamlessWalletTransfer.updateMany({
+      where: { idempotency_key, direction: SeamlessTransferDirection.debit, status: SeamlessTransferStatus.pending },
+      data: { status: SeamlessTransferStatus.completed, completed_at: new Date() },
+    });
+  } catch (error) {
+    logger.warn('seamless_debit_complete_failed', { idempotency_key, error });
+  }
+}
 
 /** Bet committed: close its debit journal row (best-effort; reconciler is the fallback). */
 export async function markSeamlessBetCommitted(bet_id: string): Promise<void> {

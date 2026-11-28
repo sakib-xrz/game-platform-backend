@@ -60,14 +60,14 @@ describe('End-to-End 3rd-Party Integration & Automated Coin Sync Engine', () => 
 
     // 2. POST /internal/wallet/debit
     hostApp.post('/internal/wallet/debit', (req: any, res: any) => {
-      const { userId, amount, idempotencyKey } = req.body;
+      const { userId, amount, idempotencyKey, type, metadata } = req.body;
       const current = hostUserBalances.get(userId) ?? 0;
       if (current < amount) {
         return res.status(400).json({ code: 'INSUFFICIENT_BALANCE', message: 'Not enough coins' });
       }
       const newBalance = current - amount;
       hostUserBalances.set(userId, newBalance);
-      hostReceivedDebits.push({ userId, amount, idempotencyKey, newBalance });
+      hostReceivedDebits.push({ userId, amount, idempotencyKey, type, metadata, newBalance });
       res.json({ success: true, balance: newBalance, txId: `tx-${Date.now()}` });
     });
 
@@ -214,6 +214,42 @@ describe('End-to-End 3rd-Party Integration & Automated Coin Sync Engine', () => 
     const lastCredit = hostReceivedCredits[hostReceivedCredits.length - 1];
     expect(lastCredit.idempotencyKey).toBe(idempotencyKey);
     expect(lastCredit.amount).toBe(4000);
+  });
+
+  it('sends admin coin adjustments to the host as admin_adjustment with the reason', async () => {
+    const config = {
+      id: 'app-test-admin',
+      app_name: 'Zimo Live',
+      app_key: appKey,
+      package_name: 'com.zimo.live',
+      wallet_mode: 'seamless',
+      wallet_base_url: mockHostBaseUrl,
+      signing_secret: signingSecret,
+    };
+    const before = hostUserBalances.get('player_1001') ?? 0;
+
+    const debit = await SeamlessWalletClient.debitRemoteBet(config, {
+      externalUserId: 'player_1001',
+      amount: 300n,
+      idempotencyKey: 'admin-adjust:adj-1',
+      gameCode: 'ADMIN',
+      type: 'admin_adjustment',
+      reason: 'support ticket 42',
+    });
+    expect(debit.balanceAfter).toBe(BigInt(before - 300));
+    const lastDebit = hostReceivedDebits[hostReceivedDebits.length - 1];
+    expect(lastDebit.type).toBe('admin_adjustment');
+    expect(lastDebit.metadata.reason).toBe('support ticket 42');
+
+    const credit = await SeamlessWalletClient.creditRemotePayout(config, {
+      externalUserId: 'player_1001',
+      amount: 300n,
+      idempotencyKey: 'admin-adjust:adj-2',
+      type: 'admin_adjustment',
+      gameCode: 'ADMIN',
+    });
+    expect(credit.balanceAfter).toBe(BigInt(before));
+    expect(hostReceivedCredits[hostReceivedCredits.length - 1].type).toBe('admin_adjustment');
   });
 
   it('rejects bet when host balance is insufficient', async () => {

@@ -165,6 +165,9 @@ export class SeamlessWalletClient {
       idempotencyKey: string;
       gameCode?: string;
       roundId?: string;
+      /** Host transaction type: 'game_bet' (default) or 'admin_adjustment'. */
+      type?: string;
+      reason?: string;
     },
   ): Promise<{ balanceAfter?: bigint; txId?: string }> {
     if (!app.wallet_base_url) {
@@ -182,11 +185,12 @@ export class SeamlessWalletClient {
       userId: params.externalUserId,
       currency: 'coins',
       amount: Number(params.amount),
-      type: 'game_bet',
+      type: params.type ?? 'game_bet',
       idempotencyKey: params.idempotencyKey,
       metadata: {
         game: params.gameCode,
         roundId: params.roundId,
+        ...(params.reason ? { reason: params.reason } : {}),
       },
     };
 
@@ -280,7 +284,7 @@ export class SeamlessWalletClient {
       externalUserId: string;
       amount: bigint;
       idempotencyKey: string;
-      type: 'game_payout' | 'game_refund';
+      type: 'game_payout' | 'game_refund' | 'admin_adjustment';
       gameCode?: string;
       roundId?: string;
     },
