@@ -7,6 +7,7 @@ import {
 } from '@/modules/game-bot/biased-outcome';
 import type { GameBotPolicyConfig } from '@/modules/game-bot/bot-policy';
 import { loadPlayerRiskSnapshot } from '@/modules/game-bot/player-risk';
+import { recordSteeringDecision } from '@/modules/game-bot/steering-telemetry';
 import {
   BIG_WINS_MULTIPLIER,
   evaluateHouseProfitSteering,
@@ -35,6 +36,8 @@ export const selectRoundWinner = async (
     options: input.options,
     bets: input.bets,
   });
+
+  void recordSteeringDecision(input.game_code ?? 'default', steering);
 
   const allowedSet = new Set(steering.allowed_option_ids);
   const constrainedOptions = input.options.filter((o) => allowedSet.has(o.id));

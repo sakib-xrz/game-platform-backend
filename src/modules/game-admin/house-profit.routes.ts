@@ -1,33 +1,48 @@
 import express from 'express';
 import { requireAdminPermission } from '@/middlewares/admin-permission';
 import { requireAdminIdempotency } from '@/middlewares/admin-idempotency';
+import validateRequest from '@/middlewares/validate-request';
 import HouseProfitAdminController from './house-profit.controller';
-
-export const HouseProfitAdminRoutes = express.Router();
+import {
+  houseProfitApplySchema,
+  houseProfitConfigParamSchema,
+  houseProfitOverviewSchema,
+  houseProfitRestoreSchema,
+  houseProfitUpdateSchema,
+} from './house-profit.validation';
 
 // adminAuth + adminPasswordGate already run in GameAdminRoutes.
+export const HouseProfitAdminRoutes = express.Router();
 
-// Get House Profit Overview & P&L metrics
-HouseProfitAdminRoutes.get(
-  '/overview',
-  requireAdminPermission('game.read'),
-  HouseProfitAdminController.getOverview,
+HouseProfitAdminRoutes.get('/overview', requireAdminPermission('game.read'), validateRequest(houseProfitOverviewSchema), HouseProfitAdminController.getOverview);
+HouseProfitAdminRoutes.get('/live', requireAdminPermission('game.read'), HouseProfitAdminController.getLive);
+
+// Must be registered before '/config/:game_code' routes.
+HouseProfitAdminRoutes.post(
+  '/config/apply-approved',
+  requireAdminPermission('house_profit.manage'),
+  requireAdminIdempotency('game.house_profit.apply'),
+  validateRequest(houseProfitApplySchema),
+  HouseProfitAdminController.applyApproved,
 );
 
-// Get House Profit configuration
-HouseProfitAdminRoutes.get(
-  '/config/:game_code',
-  requireAdminPermission('game.read'),
-  HouseProfitAdminController.getConfig,
-);
+HouseProfitAdminRoutes.get('/config/:game_code', requireAdminPermission('game.read'), validateRequest(houseProfitConfigParamSchema), HouseProfitAdminController.getConfig);
+HouseProfitAdminRoutes.get('/config/:game_code/history', requireAdminPermission('game.read'), validateRequest(houseProfitConfigParamSchema), HouseProfitAdminController.getHistory);
 
-// Update House Profit configuration
+// Changes always go through a second admin's approval.
 HouseProfitAdminRoutes.put(
   '/config/:game_code',
-  requireAdminPermission('game.runtime.control'),
+  requireAdminPermission('house_profit.manage'),
   requireAdminIdempotency('game.house_profit.update'),
+  validateRequest(houseProfitUpdateSchema),
   HouseProfitAdminController.updateConfig,
+);
+HouseProfitAdminRoutes.post(
+  '/config/:game_code/restore',
+  requireAdminPermission('house_profit.manage'),
+  requireAdminIdempotency('game.house_profit.restore'),
+  validateRequest(houseProfitRestoreSchema),
+  HouseProfitAdminController.restore,
 );
 
 export default HouseProfitAdminRoutes;
-
