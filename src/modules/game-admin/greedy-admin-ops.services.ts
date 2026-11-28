@@ -11,6 +11,7 @@ import {
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
+import { fetchLatestRounds, hasRoundFilters } from './latest-rounds';
 import { redisClient } from '@/infrastructure/redis/redis.client';
 import { GREEDY_GAME_CODE, GREEDY_SOCKET_ROOM } from '@/modules/greedy/greedy.constant';
 import { sha256 } from '@/utils/hash';
@@ -227,9 +228,36 @@ const stripEntropy = <T extends { result?: { entropy_digest?: string | null } | 
   return { ...item, result: { ...item.result, entropy_digest: undefined } } as T;
 };
 
+/** Bet / settlement / payout / refund counts for just these rounds (indexed by round_id). */
+const countRoundActivity = async (round_ids: string[]) => {
+  const counts = new Map<string, { bets: number; settlements: number; payouts: number; refunds: number }>();
+  if (!round_ids.length) return counts;
+  const where = { round_id: { in: round_ids } };
+  const [bets, settlements, payouts, refunds] = await Promise.all([
+    prisma.greedyBet.groupBy({ by: ['round_id'], where, _count: { _all: true } }),
+    prisma.greedyBetSettlement.groupBy({ by: ['round_id'], where, _count: { _all: true } }),
+    prisma.greedyUserPayout.groupBy({ by: ['round_id'], where, _count: { _all: true } }),
+    prisma.greedyUserRefund.groupBy({ by: ['round_id'], where, _count: { _all: true } }),
+  ]);
+  for (const id of round_ids) counts.set(id, { bets: 0, settlements: 0, payouts: 0, refunds: 0 });
+  for (const row of bets) counts.get(row.round_id)!.bets = row._count._all;
+  for (const row of settlements) counts.get(row.round_id)!.settlements = row._count._all;
+  for (const row of payouts) counts.get(row.round_id)!.payouts = row._count._all;
+  for (const row of refunds) counts.get(row.round_id)!.refunds = row._count._all;
+  return counts;
+};
+
 const listRounds = async (query: OpsRoundListQuery, role?: AdminRole) => {
   const game = await getGameOrThrow();
   const pagination = getPagination(query.page, query.limit);
+  // Unfiltered list (the admin console's “latest rounds”): one query, one round trip.
+  if (!hasRoundFilters(query)) {
+    // No total count: counting hundreds of thousands of rounds costs more than
+    // the page itself, and the console only shows the newest rounds.
+    const rows = await fetchLatestRounds({ prefix: 'greedy' }, game.id, pagination.limit, pagination.skip);
+    const total = pagination.skip + rows.length;
+    return { items: rows.map((item) => stripEntropy(item as never, role)), total, ...pagination };
+  }
   const where: Prisma.GreedyRoundWhereInput = {
     game_id: game.id,
     ...(query.status ? { status: query.status } : {}),
@@ -238,7 +266,9 @@ const listRounds = async (query: OpsRoundListQuery, role?: AdminRole) => {
     ...(query.winner ? { result: { winning_option: { OR: [{ code: query.winner }, { name: { contains: query.winner, mode: 'insensitive' } }] } } } : {}),
     ...(query.from || query.to ? { created_at: { ...(query.from ? { gte: query.from } : {}), ...(query.to ? { lte: query.to } : {}) } } : {}),
   };
-  const [items, total] = await prisma.$transaction([
+  // Parallel, not an interactive transaction: a remote DB plus the old
+  // relation _count (which grouped the whole bets table) blew the 5s limit.
+  const [rounds, total] = await Promise.all([
     prisma.greedyRound.findMany({
       where, orderBy: { round_number: 'desc' }, skip: pagination.skip, take: pagination.limit,
       select: {
@@ -247,11 +277,12 @@ const listRounds = async (query: OpsRoundListQuery, role?: AdminRole) => {
         settled_at: true, closed_at: true, cancelled_at: true, cancellation_reason: true, created_at: true, updated_at: true,
         config_version: { select: { id: true, version: true } },
         result: { select: { id: true, algorithm_version: true, entropy_digest: true, audit_hash: true, generated_at: true, revealed_at: true, winning_option: { select: { id: true, code: true, name: true, image_url: true } } } },
-        _count: { select: { bets: true, settlements: true, payouts: true, refunds: true } },
       },
     }),
     prisma.greedyRound.count({ where }),
   ]);
+  const counts = await countRoundActivity(rounds.map((round) => round.id));
+  const items = rounds.map((round) => ({ ...round, _count: counts.get(round.id) ?? { bets: 0, settlements: 0, payouts: 0, refunds: 0 } }));
   return { items: items.map((item) => stripEntropy(item, role)), total, ...pagination };
 };
 
