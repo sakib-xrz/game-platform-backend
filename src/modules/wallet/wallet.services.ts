@@ -397,7 +397,7 @@ const appliesWithoutApproval = async (payload: AdminAdjustWalletBody, context: A
  * Journaled first, so a debit the host took but we never recorded is found
  * by the reconciler and given back.
  */
-const debitHostForAdjustment = async (
+export const debitHostForAdjustment = async (
   host: { app: SeamlessAppConfig; external_user_id: string },
   params: { key: string; adjustment_id: string; user_id: string; amount: bigint; reason: string },
 ) => {

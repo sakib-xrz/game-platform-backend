@@ -78,6 +78,13 @@ export const ERROR_CODES = [
   'APP_DUPLICATE',
   'APP_NOT_FOUND',
   'PLAYER_NOT_FOUND',
+  // data purge
+  'PURGE_NOT_FOUND',
+  'PURGE_ROUND_RUNNING',
+  'PURGE_TOO_RECENT',
+  'PURGE_HOST_PENDING',
+  'PURGE_PLAYER_SPENT',
+  'PURGE_CONFIRM_MISMATCH',
   // assets
   'ASSET_STORAGE_UNAVAILABLE',
   'ASSET_BAD_FORMAT',
@@ -182,6 +189,13 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
   [/^(Every referenced option asset must be uploaded and ready|Option artwork must come from a managed asset|Referenced option asset has no published CDN URL)$/, 'ASSET_NOT_READY'],
 
   [/^(Alert is no longer open|Alert is already resolved)$/, 'ALERT_ALREADY_HANDLED'],
+
+  [/^No round or bet exists with this ID$/, 'PURGE_NOT_FOUND'],
+  [/^This round is still running; only finished rounds can be deleted$/, 'PURGE_ROUND_RUNNING'],
+  [/^Dashboard totals have not reached this round yet/, 'PURGE_TOO_RECENT'],
+  [/^Coins for this round are still being sent to the host app/, 'PURGE_HOST_PENDING'],
+  [/^A player has already spent the coins that would be taken back$/, 'PURGE_PLAYER_SPENT'],
+  [/^The confirmation ID does not match the ID being deleted$/, 'PURGE_CONFIRM_MISMATCH'],
 
   [/^(Approval threshold cannot be negative|Invalid launch path|Query param "app" is required)$/, 'VALIDATION_FAILED'],
 ];

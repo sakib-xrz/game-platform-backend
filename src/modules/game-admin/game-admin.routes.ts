@@ -16,6 +16,7 @@ import GreedyClassicAdminOpsRoutes from './greedy-classic-admin-ops.routes';
 import HouseProfitAdminRoutes from './house-profit.routes';
 import BotPolicyAdminRoutes from './bot-policy-admin.routes';
 import PlayerRiskAdminRoutes from './player-risk-admin';
+import DataPurgeRoutes from './data-purge';
 
 export const GameAdminRoutes = express.Router();
 GameAdminRoutes.use(adminAuth, adminPasswordGate);
@@ -24,6 +25,7 @@ GameAdminRoutes.use(adminAuth, adminPasswordGate);
 GameAdminRoutes.use('/house-profit', HouseProfitAdminRoutes);
 GameAdminRoutes.use('/bot-policy', BotPolicyAdminRoutes);
 GameAdminRoutes.use('/player-risk', PlayerRiskAdminRoutes);
+GameAdminRoutes.use('/data-purge', DataPurgeRoutes);
 GameAdminRoutes.get('/greedy/runtime', requireAdminPermission('game.read'), GameAdminController.getRuntime);
 GameAdminRoutes.get('/greedy/config-versions', requireAdminPermission('game.read'), GameAdminController.listConfigs);
 GameAdminRoutes.post('/greedy/config-versions/validate', requireAdminPermission('game.config.draft.create'), validateRequest(createGreedyConfigSchema), GameAdminController.validateConfig);

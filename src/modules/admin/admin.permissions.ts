@@ -22,6 +22,8 @@ export const ADMIN_PERMISSIONS = [
   'platform.app.read',
   'platform.app.manage',
   'platform.user.read',
+  // Permanently delete rounds/bets (super admins only: never given to other roles).
+  'data.purge',
 ] as const;
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
