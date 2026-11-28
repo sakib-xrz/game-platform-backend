@@ -25,6 +25,7 @@ import {
 import { runBotOrchestratorTick } from '@/modules/game-bot/bot-orchestrator';
 import { refreshBotIdentityCache } from '@/modules/game-bot/bot-identity';
 import { runSeamlessTransferTick } from '@/modules/platform-integration/seamless-transfer.services';
+import { runAnalyticsRollupTick } from '@/modules/analytics/analytics.rollup';
 import { logger } from '@/utils/logger';
 
 const GREEDY_LEASE_KEY = 'game-worker:greedy';
@@ -40,6 +41,9 @@ let greedy_classic_leader = false;
 let lease_refresh_timer: NodeJS.Timeout | null = null;
 let lease_refresh_task: Promise<void> | null = null;
 let seamless_transfer_timer: NodeJS.Timeout | null = null;
+let analytics_rollup_timer: NodeJS.Timeout | null = null;
+/** Dashboard rollups: figures are at most ~75s behind real time. */
+const ANALYTICS_ROLLUP_POLL_MS = 15_000;
 const SEAMLESS_TRANSFER_POLL_MS = 1000;
 let health_server: http.Server | undefined;
 
@@ -131,6 +135,11 @@ const main = async (): Promise<void> => {
     SEAMLESS_TRANSFER_POLL_MS,
   );
   void runSeamlessTransferTick();
+  analytics_rollup_timer = setInterval(
+    () => void runAnalyticsRollupTick(),
+    ANALYTICS_ROLLUP_POLL_MS,
+  );
+  void runAnalyticsRollupTick();
 
   while (!stopping) {
     try {
@@ -199,6 +208,8 @@ const cleanup = async (): Promise<void> => {
   lease_refresh_timer = null;
   if (seamless_transfer_timer) clearInterval(seamless_transfer_timer);
   seamless_transfer_timer = null;
+  if (analytics_rollup_timer) clearInterval(analytics_rollup_timer);
+  analytics_rollup_timer = null;
   if (lease_refresh_task) await lease_refresh_task;
 
   try {

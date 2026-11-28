@@ -4,6 +4,8 @@ import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
 import { getActiveBotIds } from '@/modules/game-bot/bot-identity';
 import { getPagination } from '@/utils/pagination';
+import { businessDateString } from '@/utils/business-date';
+import { getRollupStatus } from './analytics.rollup';
 import type {
   AnalyticsOverviewQuery,
   AnalyticsUserDetailQuery,
@@ -68,11 +70,15 @@ const GAME_TABLES: GameTableSet[] = [
   },
 ];
 
-const resolveWindow = (query: { from?: Date; to?: Date }) => {
+/** Dhaka (UTC+6, no DST) start/end of a business day as UTC instants. */
+const dayStart = (day: string) => new Date(`${day}T00:00:00.000+06:00`);
+const dayEnd = (day: string) => new Date(`${day}T23:59:59.999+06:00`);
+
+const resolveWindow = (query: { from?: Date; to?: Date; from_date?: string; to_date?: string }) => {
   const now = new Date();
-  const to = query.to ?? now;
+  const to = query.to_date ? dayEnd(query.to_date) : (query.to ?? now);
   const from =
-    query.from ??
+    (query.from_date ? dayStart(query.from_date) : query.from) ??
     new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0));
   if (from >= to) {
     throw new AppError(httpStatus.BAD_REQUEST, 'Analytics from must be before to');
@@ -108,225 +114,109 @@ const addTotals = (left: Totals, right: Totals): Totals => ({
 const profitOf = (totals: Totals) =>
   totals.accepted_stake - totals.refunded_stake - totals.payout;
 
-/** Exclude bot stake/payouts so house profit reflects real players only. */
-const excludeBotsSql = (column: string, botIds: string[]) => {
-  if (botIds.length === 0) return Prisma.empty;
-  return Prisma.sql`AND ${Prisma.raw(column)} NOT IN (${Prisma.join(botIds)})`;
+
+
+
+
+
+
+
+/** Business-day range for a query; the dashboard sends from_date/to_date. */
+const resolveDays = (query: { from?: Date; to?: Date; from_date?: string; to_date?: string }) => {
+  const today = businessDateString(new Date(), TIMEZONE);
+  const to_date = query.to_date ?? (query.to ? businessDateString(query.to, TIMEZONE) : today);
+  const from_date = query.from_date ?? (query.from ? businessDateString(query.from, TIMEZONE) : `${today.slice(0, 7)}-01`);
+  if (from_date > to_date) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Analytics from must be before to');
+  }
+  return { from_date, to_date };
 };
 
-const aggregateGameWindow = async (
-  tables: GameTableSet,
-  from: Date,
-  to: Date,
-  botIds: string[],
-): Promise<Totals> => {
-  const [bets, payouts, refunds] = await Promise.all([
-    prisma.$queryRaw<Array<{ amount: string }>>(Prisma.sql`
-      SELECT COALESCE(SUM(amount), 0)::text AS amount
-      FROM ${Prisma.raw(tables.bets)}
-      WHERE created_at >= ${from} AND created_at <= ${to}
-      ${excludeBotsSql('user_id', botIds)}
-    `),
-    prisma.$queryRaw<Array<{ amount: string }>>(Prisma.sql`
-      SELECT COALESCE(SUM(p.total_payout), 0)::text AS amount
-      FROM ${Prisma.raw(tables.payouts)} p
-      JOIN ${Prisma.raw(tables.rounds)} r ON r.id = p.round_id
-      WHERE p.created_at >= ${from} AND p.created_at <= ${to}
-      ${excludeBotsSql('p.user_id', botIds)}
-    `),
-    prisma.$queryRaw<Array<{ amount: string }>>(Prisma.sql`
-      SELECT COALESCE(SUM(f.total_bet_amount), 0)::text AS amount
-      FROM ${Prisma.raw(tables.refunds)} f
-      JOIN ${Prisma.raw(tables.rounds)} r ON r.id = f.round_id
-      WHERE f.created_at >= ${from} AND f.created_at <= ${to}
-      ${excludeBotsSql('f.user_id', botIds)}
-    `),
-  ]);
-
-  return {
-    accepted_stake: toBigInt(bets[0]?.amount),
-    refunded_stake: toBigInt(refunds[0]?.amount),
-    payout: toBigInt(payouts[0]?.amount),
-  };
+type TotalsRow = {
+  bucket: string;
+  bet_amount: bigint;
+  bet_count: bigint;
+  payout_amount: bigint;
+  refund_amount: bigint;
+  deposit_amount: bigint;
+  deposit_count: bigint;
+  withdrawal_amount: bigint;
+  withdrawal_count: bigint;
 };
 
-const monthlySeriesForGame = async (
-  tables: GameTableSet,
-  from: Date,
-  to: Date,
-  botIds: string[],
-) => {
-  const [bets, payouts, refunds] = await Promise.all([
-    prisma.$queryRaw<Array<{ month: string; amount: string }>>(Prisma.sql`
-      SELECT to_char((created_at AT TIME ZONE 'UTC') AT TIME ZONE ${TIMEZONE}, 'YYYY-MM') AS month,
-             COALESCE(SUM(amount), 0)::text AS amount
-      FROM ${Prisma.raw(tables.bets)}
-      WHERE created_at >= ${from} AND created_at <= ${to}
-      ${excludeBotsSql('user_id', botIds)}
-      GROUP BY month
-      ORDER BY month
-    `),
-    prisma.$queryRaw<Array<{ month: string; amount: string }>>(Prisma.sql`
-      SELECT to_char((p.created_at AT TIME ZONE 'UTC') AT TIME ZONE ${TIMEZONE}, 'YYYY-MM') AS month,
-             COALESCE(SUM(p.total_payout), 0)::text AS amount
-      FROM ${Prisma.raw(tables.payouts)} p
-      JOIN ${Prisma.raw(tables.rounds)} r ON r.id = p.round_id
-      WHERE p.created_at >= ${from} AND p.created_at <= ${to}
-      ${excludeBotsSql('p.user_id', botIds)}
-      GROUP BY month
-      ORDER BY month
-    `),
-    prisma.$queryRaw<Array<{ month: string; amount: string }>>(Prisma.sql`
-      SELECT to_char((f.created_at AT TIME ZONE 'UTC') AT TIME ZONE ${TIMEZONE}, 'YYYY-MM') AS month,
-             COALESCE(SUM(f.total_bet_amount), 0)::text AS amount
-      FROM ${Prisma.raw(tables.refunds)} f
-      JOIN ${Prisma.raw(tables.rounds)} r ON r.id = f.round_id
-      WHERE f.created_at >= ${from} AND f.created_at <= ${to}
-      ${excludeBotsSql('f.user_id', botIds)}
-      GROUP BY month
-      ORDER BY month
-    `),
-  ]);
-
-  const map = new Map<string, Totals>();
-  const bucket = (month: string) => {
-    const existing = map.get(month) ?? emptyTotals();
-    map.set(month, existing);
-    return existing;
-  };
-  for (const row of bets) bucket(row.month).accepted_stake += toBigInt(row.amount);
-  for (const row of refunds) bucket(row.month).refunded_stake += toBigInt(row.amount);
-  for (const row of payouts) bucket(row.month).payout += toBigInt(row.amount);
-  return map;
-};
-
-const monthlyDepositsWithdrawals = async (from: Date, to: Date) => {
-  const [deposits, withdrawals] = await Promise.all([
-    prisma.$queryRaw<Array<{ month: string; amount: string }>>(Prisma.sql`
-      SELECT to_char((created_at AT TIME ZONE 'UTC') AT TIME ZONE ${TIMEZONE}, 'YYYY-MM') AS month,
-             COALESCE(SUM(converted_amount), 0)::text AS amount
-      FROM platform_coin_deposits
-      WHERE created_at >= ${from} AND created_at <= ${to}
-      GROUP BY month
-      ORDER BY month
-    `),
-    prisma.$queryRaw<Array<{ month: string; amount: string }>>(Prisma.sql`
-      SELECT to_char((created_at AT TIME ZONE 'UTC') AT TIME ZONE ${TIMEZONE}, 'YYYY-MM') AS month,
-             COALESCE(SUM(transferred_amount), 0)::text AS amount
-      FROM platform_coin_withdrawals
-      WHERE created_at >= ${from} AND created_at <= ${to}
-      GROUP BY month
-      ORDER BY month
-    `),
-  ]);
-  return { deposits, withdrawals };
-};
-
-const excludeBotsListSql = (botIds: string[]) => {
-  if (botIds.length === 0) return Prisma.empty;
-  return Prisma.sql`AND user_id NOT IN (${Prisma.join(botIds)})`;
-};
-
-/** Real humans who placed at least one bet in the window (bots excluded). */
-const countHumanPlayers = async (from: Date, to: Date, botIds: string[]) => {
-  const unions = GAME_TABLES.map(
-    (tables) => Prisma.sql`
-      SELECT DISTINCT user_id
-      FROM ${Prisma.raw(tables.bets)}
-      WHERE created_at >= ${from} AND created_at <= ${to}
-      ${excludeBotsListSql(botIds)}
-    `,
-  );
-  const rows = await prisma.$queryRaw<Array<{ total: string }>>(Prisma.sql`
-    SELECT COUNT(*)::text AS total
-    FROM (
-      SELECT DISTINCT players.user_id
-      FROM (
-        ${Prisma.join(unions, ' UNION ')}
-      ) players
-      INNER JOIN platform_users pu ON pu.id = players.user_id
-    ) counted
-  `);
-  return Number(rows[0]?.total ?? 0);
-};
+const toTotals = (row?: Pick<TotalsRow, 'bet_amount' | 'refund_amount' | 'payout_amount'>): Totals => ({
+  accepted_stake: toBigInt(row?.bet_amount),
+  refunded_stake: toBigInt(row?.refund_amount),
+  payout: toBigInt(row?.payout_amount),
+});
 
 /**
- * Humans whose betting net is negative in the window.
- * Company profit from a user = -(bet + win + refund ledger) = coins the house kept.
+ * Dashboard summary. Reads the per-day rollup tables (a few hundred rows),
+ * so it stays fast no matter how many bets exist. Figures lag real time by
+ * about a minute; data_as_of tells the UI exactly how fresh they are.
  */
-const countHumanLosers = async (from: Date, to: Date, botIds: string[]) => {
-  const rows = await prisma.$queryRaw<Array<{ total: string }>>(Prisma.sql`
-    SELECT COUNT(*)::text AS total
-    FROM (
-      SELECT wl.user_id
-      FROM wallet_ledger wl
-      INNER JOIN platform_users pu ON pu.id = wl.user_id
-      WHERE wl.created_at >= ${from}
-        AND wl.created_at <= ${to}
-        AND wl.type IN ('bet_debit', 'win_credit', 'bet_refund')
-        ${excludeBotsListSql(botIds)}
-      GROUP BY wl.user_id
-      HAVING SUM(wl.amount) < 0
-    ) losers
-  `);
-  return Number(rows[0]?.total ?? 0);
-};
-
 const getOverview = async (query: AnalyticsOverviewQuery) => {
-  const { from, to } = resolveWindow(query);
-  const botIds = [...(await getActiveBotIds())];
+  const { from_date, to_date } = resolveDays(query);
 
-  const perGame = await Promise.all(
-    GAME_TABLES.map(async (tables) => {
-      const totals = await aggregateGameWindow(tables, from, to, botIds);
-      return { tables, totals };
-    }),
-  );
-
-  const overall = perGame.reduce((acc, row) => addTotals(acc, row.totals), emptyTotals());
-  const company_profit = profitOf(overall);
-
-  const [depositAgg, withdrawalAgg, human_players, human_losers] = await Promise.all([
-    prisma.platformCoinDeposit.aggregate({
-      where: { created_at: { gte: from, lte: to } },
-      _sum: { converted_amount: true },
-      _count: { _all: true },
-    }),
-    prisma.platformCoinWithdrawal.aggregate({
-      where: { created_at: { gte: from, lte: to } },
-      _sum: { transferred_amount: true },
-      _count: { _all: true },
-    }),
-    countHumanPlayers(from, to, botIds),
-    countHumanLosers(from, to, botIds),
+  const [bucketRows, monthRows, playerRows, loserRows, rollup] = await Promise.all([
+    prisma.$queryRaw<TotalsRow[]>(Prisma.sql`
+      SELECT bucket,
+             SUM(bet_amount)::bigint AS bet_amount, SUM(bet_count)::bigint AS bet_count,
+             SUM(payout_amount)::bigint AS payout_amount, SUM(refund_amount)::bigint AS refund_amount,
+             SUM(deposit_amount)::bigint AS deposit_amount, SUM(deposit_count)::bigint AS deposit_count,
+             SUM(withdrawal_amount)::bigint AS withdrawal_amount, SUM(withdrawal_count)::bigint AS withdrawal_count
+      FROM analytics_daily_totals
+      WHERE stat_date >= ${from_date} AND stat_date <= ${to_date}
+      GROUP BY bucket
+    `),
+    prisma.$queryRaw<Array<TotalsRow & { month: string }>>(Prisma.sql`
+      SELECT substr(stat_date, 1, 7) AS month, 'ALL' AS bucket,
+             SUM(CASE WHEN bucket <> 'PLATFORM' THEN bet_amount ELSE 0 END)::bigint AS bet_amount,
+             SUM(CASE WHEN bucket <> 'PLATFORM' THEN bet_count ELSE 0 END)::bigint AS bet_count,
+             SUM(payout_amount)::bigint AS payout_amount, SUM(refund_amount)::bigint AS refund_amount,
+             SUM(deposit_amount)::bigint AS deposit_amount, SUM(deposit_count)::bigint AS deposit_count,
+             SUM(withdrawal_amount)::bigint AS withdrawal_amount, SUM(withdrawal_count)::bigint AS withdrawal_count
+      FROM analytics_daily_totals
+      WHERE stat_date >= ${from_date} AND stat_date <= ${to_date}
+      GROUP BY 1
+      ORDER BY 1
+    `),
+    // Real humans (platform users) who placed at least one bet in the range.
+    prisma.$queryRaw<Array<{ total: bigint }>>(Prisma.sql`
+      SELECT COUNT(DISTINCT u.user_id)::bigint AS total
+      FROM analytics_daily_users u
+      INNER JOIN platform_users pu ON pu.id = u.user_id
+      WHERE u.stat_date >= ${from_date} AND u.stat_date <= ${to_date} AND u.bet_count > 0
+    `),
+    // Humans whose bet + win + refund net is negative in the range.
+    prisma.$queryRaw<Array<{ total: bigint }>>(Prisma.sql`
+      SELECT COUNT(*)::bigint AS total FROM (
+        SELECT u.user_id
+        FROM analytics_daily_users u
+        INNER JOIN platform_users pu ON pu.id = u.user_id
+        WHERE u.stat_date >= ${from_date} AND u.stat_date <= ${to_date}
+        GROUP BY u.user_id
+        HAVING SUM(u.won + u.refunded - u.bet_total) < 0
+      ) losers
+    `),
+    getRollupStatus(),
   ]);
 
-  const points_converted = depositAgg._sum.converted_amount ?? 0n;
-  const withdrawals = withdrawalAgg._sum.transferred_amount ?? 0n;
+  const perGame = GAME_TABLES.map((tables) => ({
+    tables,
+    totals: toTotals(bucketRows.find((row) => row.bucket === tables.code)),
+  }));
+  const overall = perGame.reduce((acc, row) => addTotals(acc, row.totals), emptyTotals());
+  const company_profit = profitOf(overall);
+  const platform = bucketRows.find((row) => row.bucket === 'PLATFORM');
 
-  const monthlyMaps = await Promise.all(
-    GAME_TABLES.map((tables) => monthlySeriesForGame(tables, from, to, botIds)),
-  );
-  const { deposits: depositMonths, withdrawals: withdrawalMonths } =
-    await monthlyDepositsWithdrawals(from, to);
-
-  const monthKeys = new Set<string>();
-  for (const map of monthlyMaps) for (const key of map.keys()) monthKeys.add(key);
-  for (const row of depositMonths) monthKeys.add(row.month);
-  for (const row of withdrawalMonths) monthKeys.add(row.month);
-
-  const depositByMonth = new Map(depositMonths.map((row) => [row.month, toBigInt(row.amount)]));
-  const withdrawalByMonth = new Map(
-    withdrawalMonths.map((row) => [row.month, toBigInt(row.amount)]),
-  );
-
-  const monthly_series = [...monthKeys].sort().map((month) => {
-    const totals = monthlyMaps.reduce((acc, map) => addTotals(acc, map.get(month) ?? emptyTotals()), emptyTotals());
+  const monthly_series = monthRows.map((row) => {
+    const totals = toTotals(row);
     return {
-      month,
+      month: row.month,
       sales: money(totals.accepted_stake),
-      points_converted: money(depositByMonth.get(month) ?? 0n),
-      withdrawals: money(withdrawalByMonth.get(month) ?? 0n),
+      points_converted: money(toBigInt(row.deposit_amount)),
+      withdrawals: money(toBigInt(row.withdrawal_amount)),
       accepted_stake: money(totals.accepted_stake),
       refunded_stake: money(totals.refunded_stake),
       payout: money(totals.payout),
@@ -336,20 +226,22 @@ const getOverview = async (query: AnalyticsOverviewQuery) => {
 
   return {
     timezone: TIMEZONE,
-    window: { from, to },
+    window: { from_date, to_date },
+    data_as_of: rollup.watermark,
+    data_catching_up: !rollup.caught_up,
     summary: {
       sales: money(overall.accepted_stake),
-      points_converted: money(points_converted),
+      points_converted: money(toBigInt(platform?.deposit_amount)),
       /** House coins kept from real humans: stake − refunds − payouts */
       profit: money(company_profit),
       accepted_stake: money(overall.accepted_stake),
       refunded_stake: money(overall.refunded_stake),
       payout: money(overall.payout),
-      withdrawals: money(withdrawals),
-      deposit_count: depositAgg._count._all,
-      withdrawal_count: withdrawalAgg._count._all,
-      human_players,
-      human_losers,
+      withdrawals: money(toBigInt(platform?.withdrawal_amount)),
+      deposit_count: Number(platform?.deposit_count ?? 0n),
+      withdrawal_count: Number(platform?.withdrawal_count ?? 0n),
+      human_players: Number(playerRows[0]?.total ?? 0n),
+      human_losers: Number(loserRows[0]?.total ?? 0n),
     },
     by_game: perGame.map(({ tables, totals }) => ({
       game_code: tables.code,
@@ -365,7 +257,7 @@ const getOverview = async (query: AnalyticsOverviewQuery) => {
 };
 
 const listUsers = async (query: AnalyticsUsersQuery) => {
-  const { from, to } = resolveWindow(query);
+  const { from_date, to_date } = resolveDays(query);
   const pagination = getPagination(query.page, query.limit);
   const limitSql = Prisma.raw(String(pagination.limit));
   const offsetSql = Prisma.raw(String(pagination.skip));
@@ -409,7 +301,7 @@ const listUsers = async (query: AnalyticsUsersQuery) => {
     ? Prisma.sql`WHERE e.bet_total > 0`
     : Prisma.sql``;
 
-  const rows = await prisma.$queryRaw<
+  const rowsQuery = prisma.$queryRaw<
     Array<{
       platform_user_id: string;
       external_user_id: string;
@@ -429,16 +321,16 @@ const listUsers = async (query: AnalyticsUsersQuery) => {
   >(Prisma.sql`
     WITH ledger_agg AS (
       SELECT
-        wl.user_id,
-        COALESCE(SUM(CASE WHEN wl.type IN ('purchase_credit', 'admin_credit') THEN wl.amount ELSE 0 END), 0) AS coins_added,
-        COALESCE(SUM(CASE WHEN wl.type = 'win_credit' THEN wl.amount ELSE 0 END), 0) AS won,
-        COALESCE(SUM(CASE WHEN wl.type = 'bet_debit' THEN -wl.amount ELSE 0 END), 0) AS bet_total,
-        COALESCE(SUM(CASE WHEN wl.type = 'bet_refund' THEN wl.amount ELSE 0 END), 0) AS refunded,
-        COALESCE(SUM(CASE WHEN wl.type IN ('bet_debit', 'win_credit', 'bet_refund') THEN wl.amount ELSE 0 END), 0) AS net_result
-      FROM wallet_ledger wl
-      WHERE wl.created_at >= ${from}
-        AND wl.created_at <= ${to}
-      GROUP BY wl.user_id
+        u.user_id,
+        SUM(u.coins_added) AS coins_added,
+        SUM(u.won) AS won,
+        SUM(u.bet_total) AS bet_total,
+        SUM(u.refunded) AS refunded,
+        SUM(u.won + u.refunded - u.bet_total) AS net_result
+      FROM analytics_daily_users u
+      WHERE u.stat_date >= ${from_date}
+        AND u.stat_date <= ${to_date}
+      GROUP BY u.user_id
     ),
     enriched AS (
       SELECT
@@ -489,15 +381,13 @@ const listUsers = async (query: AnalyticsUsersQuery) => {
     OFFSET ${offsetSql}
   `);
 
-  const countRows = await prisma.$queryRaw<Array<{ total: string }>>(Prisma.sql`
+  const countQuery = prisma.$queryRaw<Array<{ total: string }>>(Prisma.sql`
     WITH ledger_agg AS (
-      SELECT
-        wl.user_id,
-        COALESCE(SUM(CASE WHEN wl.type = 'bet_debit' THEN -wl.amount ELSE 0 END), 0) AS bet_total
-      FROM wallet_ledger wl
-      WHERE wl.created_at >= ${from}
-        AND wl.created_at <= ${to}
-      GROUP BY wl.user_id
+      SELECT u.user_id, SUM(u.bet_total) AS bet_total
+      FROM analytics_daily_users u
+      WHERE u.stat_date >= ${from_date}
+        AND u.stat_date <= ${to_date}
+      GROUP BY u.user_id
     ),
     enriched AS (
       SELECT
@@ -512,6 +402,8 @@ const listUsers = async (query: AnalyticsUsersQuery) => {
     FROM enriched e
     ${activityFilter}
   `);
+  // Page and total run in parallel.
+  const [rows, countRows] = await Promise.all([rowsQuery, countQuery]);
 
   return {
     items: rows.map((row) => ({

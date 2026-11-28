@@ -328,6 +328,7 @@ model WalletLedger {
   @@index([user_id, created_at])
   @@index([game_id, created_at])
   @@index([reference_type, reference_id])
+  @@index([created_at])
   @@map("wallet_ledger")
 }
 
@@ -533,6 +534,7 @@ model GreedyBet {
   @@index([round_id, user_id])
   @@index([round_id, option_version_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("greedy_bets")
 }
 
@@ -570,6 +572,7 @@ model GreedyUserPayout {
 
   @@unique([round_id, user_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("greedy_user_payouts")
 }
 
@@ -588,6 +591,7 @@ model GreedyUserRefund {
 
   @@unique([round_id, user_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("greedy_user_refunds")
 }
 
@@ -763,6 +767,7 @@ model TeenPattiBet {
   @@index([round_id, user_id])
   @@index([round_id, option_version_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("teen_patti_bets")
 }
 
@@ -800,6 +805,7 @@ model TeenPattiUserPayout {
 
   @@unique([round_id, user_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("teen_patti_user_payouts")
 }
 
@@ -818,6 +824,7 @@ model TeenPattiUserRefund {
 
   @@unique([round_id, user_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("teen_patti_user_refunds")
 }
 
@@ -995,6 +1002,7 @@ model Lucky77Bet {
   @@index([round_id, user_id])
   @@index([round_id, option_version_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("lucky_77_bets")
 }
 
@@ -1032,6 +1040,7 @@ model Lucky77UserPayout {
 
   @@unique([round_id, user_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("lucky_77_user_payouts")
 }
 
@@ -1050,6 +1059,7 @@ model Lucky77UserRefund {
 
   @@unique([round_id, user_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("lucky_77_user_refunds")
 }
 
@@ -1225,6 +1235,7 @@ model GreedyClassicBet {
   @@index([round_id, user_id])
   @@index([round_id, option_version_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("greedy_classic_bets")
 }
 
@@ -1262,6 +1273,7 @@ model GreedyClassicUserPayout {
 
   @@unique([round_id, user_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("greedy_classic_user_payouts")
 }
 
@@ -1280,6 +1292,7 @@ model GreedyClassicUserRefund {
 
   @@unique([round_id, user_id])
   @@index([user_id, created_at])
+  @@index([created_at])
   @@map("greedy_classic_user_refunds")
 }
 
@@ -1606,6 +1619,7 @@ model PlatformCoinDeposit {
 
   @@unique([platform_app_id, client_request_id])
   @@index([platform_user_id, created_at])
+  @@index([created_at])
   @@map("platform_coin_deposits")
 }
 
@@ -1626,6 +1640,7 @@ model PlatformCoinWithdrawal {
 
   @@unique([platform_app_id, client_request_id])
   @@index([platform_user_id, created_at])
+  @@index([created_at])
   @@map("platform_coin_withdrawals")
 }
 
@@ -1820,4 +1835,48 @@ model SeamlessWalletTransfer {
   @@index([user_id, created_at])
   @@index([reference_id])
   @@map("seamless_wallet_transfers")
+}
+
+/// Pre-aggregated money totals per business day (Asia/Dhaka) for the dashboard.
+/// bucket = game code (GREEDY, GREEDY_CLASSIC, LUCKY_77, TEEN_PATTI) or PLATFORM.
+/// Real players only (bots excluded). Maintained by the analytics rollup worker.
+model AnalyticsDailyTotal {
+  stat_date         String
+  bucket            String
+  bet_amount        BigInt   @default(0)
+  bet_count         BigInt   @default(0)
+  payout_amount     BigInt   @default(0)
+  refund_amount     BigInt   @default(0)
+  deposit_amount    BigInt   @default(0)
+  deposit_count     BigInt   @default(0)
+  withdrawal_amount BigInt   @default(0)
+  withdrawal_count  BigInt   @default(0)
+  updated_at        DateTime @default(now())
+
+  @@id([stat_date, bucket])
+  @@map("analytics_daily_totals")
+}
+
+/// Pre-aggregated wallet movements per player per business day (from wallet_ledger).
+model AnalyticsDailyUser {
+  stat_date   String
+  user_id     String
+  bet_total   BigInt @default(0)
+  bet_count   BigInt @default(0)
+  won         BigInt @default(0)
+  refunded    BigInt @default(0)
+  coins_added BigInt @default(0)
+
+  @@id([stat_date, user_id])
+  @@index([user_id, stat_date])
+  @@map("analytics_daily_users")
+}
+
+/// Everything with created_at <= watermark has been rolled up.
+model AnalyticsRollupState {
+  source     String   @id
+  watermark  DateTime
+  updated_at DateTime @default(now()) @updatedAt
+
+  @@map("analytics_rollup_state")
 }

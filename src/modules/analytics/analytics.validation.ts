@@ -1,11 +1,15 @@
 import { z } from 'zod';
 
 const dateQuery = z.coerce.date().optional();
+/** Business day (YYYY-MM-DD, Asia/Dhaka). Preferred over from/to: matches the daily rollups exactly. */
+const dayQuery = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').optional();
 
 export const analyticsOverviewSchema = z.object({
   query: z.object({
     from: dateQuery,
     to: dateQuery,
+    from_date: dayQuery,
+    to_date: dayQuery,
   }),
 });
 
@@ -24,6 +28,8 @@ export const analyticsUsersSchema = z.object({
     platform_app_id: z.string().trim().cuid().optional(),
     from: dateQuery,
     to: dateQuery,
+    from_date: dayQuery,
+    to_date: dayQuery,
     /** When true (default), only humans who placed bets in the window. */
     players_only: boolQuery.default(true),
     page: z.coerce.number().int().positive().default(1),
@@ -54,6 +60,8 @@ export const analyticsUserDetailSchema = z.object({
   query: z.object({
     from: dateQuery,
     to: dateQuery,
+    from_date: dayQuery,
+    to_date: dayQuery,
     page: z.coerce.number().int().positive().default(1),
     limit: z
       .union([
