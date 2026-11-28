@@ -229,9 +229,11 @@ const filterHumanPathJackpots = (
  */
 export const pickBiasedWinner = (input: PickBiasedWinnerInput): PickBiasedWinnerResult => {
   const human_bet_count = input.bets.filter((bet) => !bet.is_bot).length;
+  // Steering must apply whether or not bots joined the round: a table with
+  // only real players is exactly where the house is most exposed.
   const use_bias =
-    human_bet_count >= input.min_human_bets_before_bias &&
-    input.bets.some((bet) => bet.is_bot);
+    human_bet_count > 0 &&
+    human_bet_count >= input.min_human_bets_before_bias;
 
   if (!use_bias || !input.options.length) {
     return pickNaturalWinner(input.options);

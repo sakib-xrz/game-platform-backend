@@ -378,7 +378,13 @@ export const evaluateHouseProfitSteering = async (input: {
 
   // 1. CIRCUIT BREAKER CHECK (Max Daily Loss Cap)
   // If today's net loss hits or exceeds max_daily_loss_coins, freeze all payouts!
-  if (todayStat.house_profit <= -config.max_daily_loss_coins) {
+  // A limit of 0 (or less) means "not configured" — never freeze payouts
+  // just because the day has not made a profit yet.
+  const daily_loss_limit_hit =
+    config.max_daily_loss_coins > 0n &&
+    todayStat.house_profit < 0n &&
+    todayStat.house_profit <= -config.max_daily_loss_coins;
+  if (daily_loss_limit_hit) {
     // Only zero-payout or net-profitable options allowed
     const safeOptions = input.options.filter(
       (o) => (optionPayoutMap.get(o.id) ?? 0n) === 0n,

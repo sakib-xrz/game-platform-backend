@@ -72,6 +72,26 @@ describe('biased-outcome revenue controls', () => {
     expect(result.algorithm_suffix).toBe('natural-v1');
   });
 
+  it('still steers rounds where only real players bet (no bots)', () => {
+    let human_wins = 0;
+    const rounds = 2000;
+    for (let index = 0; index < rounds; index += 1) {
+      const bets = [
+        { user_id: 'human-1', option_id: 'opt-a', amount: 100n, is_bot: false },
+      ];
+      const result = pickBiasedWinner({
+        options,
+        bets,
+        target_human_win_rate: 0.015,
+        min_human_bets_before_bias: 1,
+      });
+      expect(result.algorithm_suffix).toBe('biased-v4');
+      if (didHumansNetWinRound(result.option_id, bets, options)) human_wins += 1;
+    }
+    // Natural odds would give ~50%; steering must hold it near the 1.5% target.
+    expect(human_wins / rounds).toBeLessThan(0.05);
+  });
+
   it('almost never pays steak when humans only bet steak', () => {
     let steak_wins = 0;
     const rounds = 2000;

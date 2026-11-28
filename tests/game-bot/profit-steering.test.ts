@@ -65,7 +65,9 @@ describe('Profit Steering Engine (60:40 Company vs Player)', () => {
     });
 
     expect(decision.mode).toBe('GIVE_BACK_BOOST');
-    expect(decision.target_human_win_rate).toBeGreaterThanOrEqual(0.50);
+    // Boosted RTP = 40% base + 10% give-back = 50%. Win rate = RTP / multiplier,
+    // and apple pays 2x, so the player should win ~25% of rounds.
+    expect(decision.target_human_win_rate).toBeCloseTo(0.25, 5);
     expect(decision.allowed_option_ids).toContain('opt_apple');
   });
 
@@ -175,5 +177,35 @@ describe('Profit Steering Engine (60:40 Company vs Player)', () => {
     expect(decision.allowed_option_ids).not.toContain('opt_apple'); // apple pays 20,000 > 2,000
     expect(decision.allowed_option_ids).toContain('opt_empty');
   });
-});
 
+  it('does not trip the circuit breaker when the daily loss limit is 0 (unset)', async () => {
+    vi.spyOn(prisma.gameHouseProfitConfig, 'findFirst').mockResolvedValueOnce({
+      ...DEFAULT_HOUSE_PROFIT_CONFIG,
+      id: 'cfg_zero',
+      game_code: 'greedy',
+      max_daily_loss_coins: 0n,
+      created_at: new Date(),
+      updated_at: new Date(),
+    } as any);
+
+    const decision = await evaluateHouseProfitSteering({
+      game_code: 'greedy',
+      options,
+      bets: [{ user_id: 'human_1', option_id: 'opt_apple', amount: 1000n, is_bot: false }],
+    });
+
+    expect(decision.mode).not.toBe('CIRCUIT_BREAKER_EMERGENCY');
+  });
+
+  it('does not trip the circuit breaker at the start of a day with zero profit', async () => {
+    vi.spyOn(prisma.dailyGameHouseStat, 'findUnique').mockResolvedValueOnce(null);
+
+    const decision = await evaluateHouseProfitSteering({
+      game_code: 'greedy',
+      options,
+      bets: [{ user_id: 'human_1', option_id: 'opt_apple', amount: 1000n, is_bot: false }],
+    });
+
+    expect(decision.mode).not.toBe('CIRCUIT_BREAKER_EMERGENCY');
+  });
+});
