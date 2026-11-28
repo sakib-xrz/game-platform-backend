@@ -7,13 +7,23 @@ WORKDIR /app
 
 ENV NODE_ENV=development
 
+# The deploy server's link to the npm registry drops connections now and then
+# (ECONNRESET). Retry each download more times and wait longer before giving up.
+ENV npm_config_fetch_retries=6 \
+    npm_config_fetch_retry_mintimeout=20000 \
+    npm_config_fetch_retry_maxtimeout=120000 \
+    npm_config_fetch_timeout=600000
+
 # Copy dependency files first for better Docker cache
 COPY package.json package-lock.json ./
 
-# Install dependencies from package.json.
+# Install dependencies from package.json — the only place packages are downloaded.
 # npm install is used here because the committed lockfile is currently out of sync.
 # --include=dev keeps tsup/prisma available during the build stage.
-RUN npm install --include=dev --no-audit --no-fund
+# The cache mount keeps downloaded packages between builds, so a retry or the
+# next deploy only fetches what changed.
+RUN --mount=type=cache,target=/root/.npm \
+    npm install --include=dev --no-audit --no-fund
 
 # Copy build/config files
 COPY tsconfig.json vitest.config.ts prisma.config.ts ./
@@ -31,6 +41,9 @@ RUN DATABASE_URL="postgresql://build:build@127.0.0.1:5432/build" npm run prisma:
 # Build API + Worker
 RUN npm run build
 
+# Keep only production dependencies for the runtime image (no new downloads).
+RUN npm prune --omit=dev --no-audit --no-fund
+
 
 # =========================
 # Production Runtime Stage
@@ -47,14 +60,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends dumb-init curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Install production dependencies only
+# Production dependencies, pruned in the build stage: nothing is downloaded twice.
 COPY package.json package-lock.json ./
-
-RUN npm install \
-    --omit=dev \
-    --no-audit \
-    --no-fund \
-    && npm cache clean --force
+COPY --from=build /app/node_modules ./node_modules
 
 # Copy compiled application
 COPY --from=build /app/dist ./dist
