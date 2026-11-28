@@ -50,10 +50,12 @@ describe('house profit config validation', () => {
 });
 
 describe('house profit permission', () => {
-  it('is held by super admins but not by game operators', () => {
+  it('is held by super admins and game operators, not by finance or support', () => {
     expect(hasAdminPermission('dev_super_admin', 'house_profit.manage')).toBe(true);
     expect(hasAdminPermission('super_admin', 'house_profit.manage')).toBe(true);
-    expect(hasAdminPermission('game_operator', 'house_profit.manage')).toBe(false);
+    expect(hasAdminPermission('game_operator', 'house_profit.manage')).toBe(true);
+    expect(hasAdminPermission('finance_operator', 'house_profit.manage')).toBe(false);
+    expect(hasAdminPermission('support', 'house_profit.manage')).toBe(false);
   });
 });
 

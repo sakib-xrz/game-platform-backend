@@ -9,7 +9,7 @@ import {
   verifyApprovalPayloadHash,
 } from '@/modules/admin/admin-approval.services';
 import { writeAdminAudit, type AdminAuditContext } from '@/modules/admin/admin.services';
-import { isApprovalExempt } from '@/modules/admin/admin.permissions';
+import { isGameApprovalExempt } from '@/modules/admin/admin.permissions';
 import {
   ALL_GAMES_CODE,
   DEFAULT_HOUSE_PROFIT_CONFIG,
@@ -146,8 +146,8 @@ const submitForApproval = async (
     ...(input.restored_from_audit_id ? { restored_from_audit_id: input.restored_from_audit_id } : {}),
   };
 
-  // Super admins: the change takes effect immediately (still audit-logged).
-  if (isApprovalExempt(context.actor_role)) {
+  // Super admins and game operators: the change takes effect immediately (still audit-logged).
+  if (isGameApprovalExempt(context.actor_role)) {
     await prisma.$transaction((tx) => writeHouseProfitChange(tx, payload, context));
     return { status: 'applied' as const, ...(await getEffectiveConfig(game_code)) };
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AdminRole } from '@/generated/prisma/client';
 import { hashAdminPassword, verifyAdminPassword, createSessionToken, hashSessionToken } from '@/modules/admin/admin.crypto';
-import { hasAdminPermission, isApprovalExempt } from '@/modules/admin/admin.permissions';
+import { hasAdminPermission, isApprovalExempt, isGameApprovalExempt } from '@/modules/admin/admin.permissions';
 import { canAdminApprove, verifyApprovalPayloadHash } from '@/modules/admin/admin-approval.services';
 import { loginSchema, updatePolicySchema } from '@/modules/admin/admin.validation';
 import { canonicalJson, sha256, stableRequestHash } from '@/utils/hash';
@@ -65,6 +65,15 @@ describe('admin security primitives', () => {
     expect(isApprovalExempt(AdminRole.game_operator)).toBe(false);
     expect(isApprovalExempt(AdminRole.finance_operator)).toBe(false);
     expect(isApprovalExempt(undefined)).toBe(false);
+  });
+
+  it('lets game operators run game and profit/loss changes without a second admin', () => {
+    expect(isGameApprovalExempt(AdminRole.super_admin)).toBe(true);
+    expect(isGameApprovalExempt(AdminRole.game_operator)).toBe(true);
+    expect(isGameApprovalExempt(AdminRole.finance_operator)).toBe(false);
+    expect(isGameApprovalExempt(AdminRole.support)).toBe(false);
+    expect(hasAdminPermission(AdminRole.game_operator, 'house_profit.manage')).toBe(true);
+    expect(hasAdminPermission(AdminRole.game_operator, 'wallet.adjust.create')).toBe(false);
   });
 
   it('rejects tampered approval payloads', () => {

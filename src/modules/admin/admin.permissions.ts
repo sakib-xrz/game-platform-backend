@@ -34,6 +34,7 @@ const GAME_OPERATOR_PERMISSIONS = [
   'game.config.draft.create',
   'game.config.publish',
   'game.runtime.control',
+  'house_profit.manage',
   'round.read',
   'round.cancel',
   'asset.manage',
@@ -94,3 +95,12 @@ export const canViewGameEntropy = (role?: AdminRole): boolean =>
  */
 export const isApprovalExempt = (role?: AdminRole | null): boolean =>
   role === AdminRole.dev_super_admin || role === AdminRole.super_admin;
+
+/**
+ * Game and profit/loss actions (config publish, round cancel, house profit
+ * rules) take effect immediately for super admins and game operators — the
+ * people who run the games. Wallet adjustments still follow isApprovalExempt.
+ * Every action is audit-logged either way.
+ */
+export const isGameApprovalExempt = (role?: AdminRole | null): boolean =>
+  isApprovalExempt(role) || role === AdminRole.game_operator;

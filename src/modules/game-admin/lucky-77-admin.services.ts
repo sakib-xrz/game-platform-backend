@@ -1,5 +1,5 @@
 import httpStatus from 'http-status';
-import { isApprovalExempt } from '@/modules/admin/admin.permissions';
+import { isGameApprovalExempt } from '@/modules/admin/admin.permissions';
 import {
   AdminRole,
   AdminAssetStatus,
@@ -224,7 +224,7 @@ const cancelCurrentRound = async (payload: CancelRoundBody, context: AdminAuditC
     const policy = await tx.adminPolicy.findUnique({ where: { code: 'default' } });
     const threshold = policy?.wallet_adjustment_threshold ?? 10000n;
     const exposure_amount = exposure._sum.amount ?? 0n;
-    if (!payload.approval_id && !isApprovalExempt(context.actor_role) && exposure_amount >= threshold) {
+    if (!payload.approval_id && !isGameApprovalExempt(context.actor_role) && exposure_amount >= threshold) {
       if (!context.admin_user_id || !context.idempotency_key) throw new AppError(httpStatus.UNAUTHORIZED, 'Authenticated admin and Idempotency-Key are required');
       const policy_expiry = new Date(Date.now() + (policy?.approval_expiry_minutes ?? 1440) * 60_000);
       const lifecycle_base = round.betting_ends_at ?? round.locked_at ?? new Date();
@@ -282,7 +282,7 @@ const requestPublishConfig = async (config_id: string, context: AdminAuditContex
     const total_weight = enabled_options.reduce((sum, item) => sum + item.probability_weight, 0n);
     if (total_weight <= 0n || enabled_options.some((item) => item.probability_weight * item.payout_numerator > total_weight * item.payout_denominator)) throw new AppError(httpStatus.BAD_REQUEST, 'Published game math failed the expected-payout safety check');
     // Super admins publish immediately; everyone else needs a second admin.
-    if (isApprovalExempt(context.actor_role)) {
+    if (isGameApprovalExempt(context.actor_role)) {
       const now = new Date();
       await tx.lucky77ConfigVersion.updateMany({ where: { game_id: game.id, status: ConfigVersionStatus.published }, data: { status: ConfigVersionStatus.retired, retired_at: now } });
       await tx.lucky77ConfigVersion.update({ where: { id: target.id }, data: { status: ConfigVersionStatus.published, published_at: now } });
