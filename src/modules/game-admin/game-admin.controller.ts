@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import httpStatus from 'http-status';
+import AppError from '@/errors/app-error';
 import catchAsync from '@/utils/catch-async';
 import sendResponse from '@/utils/send-response';
 import GameAdminService from './game-admin.services';
@@ -26,8 +27,7 @@ const publishConfig = catchAsync(async (req: Request, res: Response) => {
   const admin_id = actorId(req);
   const idempotency_key = requestIdempotency(req);
   if (!admin_id || !idempotency_key) {
-    res.status(httpStatus.BAD_REQUEST).json({ success: false, statusCode: httpStatus.BAD_REQUEST, message: 'Admin identity and Idempotency-Key are required', timestamp: new Date().toISOString() });
-    return;
+    throw new AppError(httpStatus.BAD_REQUEST, 'Admin identity and Idempotency-Key are required');
   }
   const data = await GameAdminService.requestPublishConfig(String(req.params.config_id), requestAuditContext(req));
   sendResponse(res, { statusCode: httpStatus.ACCEPTED, success: true, message: 'Config publish is pending approval', data });
@@ -36,8 +36,7 @@ const requestPublishConfig = catchAsync(async (req: Request, res: Response) => {
   const admin_id = actorId(req);
   const idempotency_key = requestIdempotency(req);
   if (!admin_id || !idempotency_key) {
-    res.status(httpStatus.BAD_REQUEST).json({ success: false, statusCode: httpStatus.BAD_REQUEST, message: 'Admin identity and Idempotency-Key are required', timestamp: new Date().toISOString() });
-    return;
+    throw new AppError(httpStatus.BAD_REQUEST, 'Admin identity and Idempotency-Key are required');
   }
   const data = await GameAdminService.requestPublishConfig(String(req.params.config_id), requestAuditContext(req));
   sendResponse(res, { statusCode: httpStatus.ACCEPTED, success: true, message: 'Config publish is pending approval', data });
@@ -45,8 +44,7 @@ const requestPublishConfig = catchAsync(async (req: Request, res: Response) => {
 const publishApprovedConfig = catchAsync(async (req: Request, res: Response) => {
   const admin_id = actorId(req);
   if (!admin_id) {
-    res.status(httpStatus.UNAUTHORIZED).json({ success: false, statusCode: httpStatus.UNAUTHORIZED, message: 'Admin identity is required', timestamp: new Date().toISOString() });
-    return;
+    throw new AppError(httpStatus.UNAUTHORIZED, 'Admin identity is required');
   }
   const data = await GameAdminService.publishApprovedConfig(String((req.body as { approval_id: string }).approval_id), requestAuditContext(req));
   sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Greedy config published', data });

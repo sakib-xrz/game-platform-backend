@@ -6,6 +6,12 @@ import { logger } from '@/utils/logger';
 export const apiRateLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 600,
+  message: {
+    success: false,
+    statusCode: 429,
+    code: 'RATE_LIMITED',
+    message: 'Too many requests',
+  },
   standardHeaders: 'draft-8',
   legacyHeaders: false,
 });
@@ -22,6 +28,7 @@ export const adminLoginRateLimiter = rateLimit({
   message: {
     success: false,
     statusCode: 429,
+    code: 'RATE_LIMITED',
     message: 'Too many admin login attempts',
   },
 });
@@ -57,6 +64,7 @@ const createBetRateLimiter = (game_slug: string) =>
         res.status(429).json({
           success: false,
           statusCode: 429,
+          code: 'RATE_LIMITED',
           message: 'Too many bet requests',
           timestamp: new Date().toISOString(),
         });
@@ -91,6 +99,7 @@ export const integrationRateLimiter = rateLimit({
   message: {
     success: false,
     statusCode: 429,
+    code: 'RATE_LIMITED',
     message: 'Too many integration requests',
   },
 });
