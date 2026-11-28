@@ -9,8 +9,8 @@ const keyHeader = 'idempotency-key';
 
 /**
  * Requires and persists an idempotency key for an authenticated admin mutation.
- * Completed responses are replayed; failed responses can be retried with the
- * same key and a different request can never reuse an existing key.
+ * Completed responses are replayed; a failed request can be retried with the
+ * same key (it runs again); a different request can never reuse a key.
  */
 export const requireAdminIdempotency = (scope: string) => async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -23,17 +23,31 @@ export const requireAdminIdempotency = (scope: string) => async (req: Request, r
       body: req.body,
       file: req.file ? { originalname: req.file.originalname, mimetype: req.file.mimetype, size: req.file.size, sha256: sha256(req.file.buffer) } : undefined,
     });
-    const existing = await prisma.adminIdempotencyRecord.findUnique({ where: { admin_user_id_scope_idempotency_key: { admin_user_id: req.admin.id, scope, idempotency_key: key } } });
+    const where = { admin_user_id_scope_idempotency_key: { admin_user_id: req.admin.id, scope, idempotency_key: key } };
+    const existing = await prisma.adminIdempotencyRecord.findUnique({ where });
     if (existing) {
       if (existing.request_hash !== request_hash) throw new AppError(httpStatus.CONFLICT, 'Idempotency key was already used for another request');
-      if ((existing.status === IdempotencyStatus.completed || existing.status === IdempotencyStatus.failed) && existing.response_body) {
+      if (existing.status === IdempotencyStatus.completed && existing.response_body) {
         res.status(existing.http_status || httpStatus.OK).json(existing.response_body);
         return;
       }
       if (existing.status === IdempotencyStatus.processing) throw new AppError(httpStatus.CONFLICT, 'The same admin request is already being processed');
-      throw new AppError(httpStatus.CONFLICT, 'The idempotent request has a terminal result; use a new key for a new operation');
+      // A failed attempt may be retried with the same key: claim it again
+      // atomically so two concurrent retries cannot both run.
+      const claimed = await prisma.adminIdempotencyRecord.updateMany({
+        where: { id: existing.id, status: IdempotencyStatus.failed },
+        data: { status: IdempotencyStatus.processing, http_status: null, response_body: Prisma.DbNull, expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000) },
+      });
+      if (claimed.count !== 1) throw new AppError(httpStatus.CONFLICT, 'The same admin request is already being processed');
     } else {
-      await prisma.adminIdempotencyRecord.create({ data: { admin_user_id: req.admin.id, scope, idempotency_key: key, request_hash, expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000) } });
+      try {
+        await prisma.adminIdempotencyRecord.create({ data: { admin_user_id: req.admin.id, scope, idempotency_key: key, request_hash, expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000) } });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+          throw new AppError(httpStatus.CONFLICT, 'The same admin request is already being processed');
+        }
+        throw error;
+      }
     }
 
     const originalJson = res.json.bind(res);
@@ -42,7 +56,7 @@ export const requireAdminIdempotency = (scope: string) => async (req: Request, r
       // the normal error handler without recursively intercepting its response.
       res.json = originalJson;
       void prisma.adminIdempotencyRecord.update({
-        where: { admin_user_id_scope_idempotency_key: { admin_user_id: req.admin!.id, scope, idempotency_key: key } },
+        where,
         data: { status: res.statusCode >= 400 ? IdempotencyStatus.failed : IdempotencyStatus.completed, http_status: res.statusCode, response_body: body as Prisma.InputJsonValue },
       }).then(() => originalJson(body)).catch(next);
       return res;
