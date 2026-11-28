@@ -19,6 +19,7 @@ GreedyClassicRoutes.get(
   validateRequest(dailyLeaderboardQuerySchema),
   DailyLeaderboardController.getDailyLeaderboardHandler('greedy-classic'),
 );
+GreedyClassicRoutes.get('/config', GreedyClassicController.getPublicConfig);
 GreedyClassicRoutes.get('/snapshot', playerContext, GreedyClassicController.getSnapshot);
 GreedyClassicRoutes.post(
   '/bets',

@@ -23,6 +23,16 @@ const getSnapshot = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+const getPublicConfig = catchAsync(async (_req: Request, res: Response) => {
+  const data = await GreedyClassicService.getPublicConfig();
+  sendResponse(res, {
+    statusCode: httpStatus.OK,
+    success: true,
+    message: 'Greedy Classic config fetched',
+    data,
+  });
+});
+
 const placeBet = catchAsync(async (req: Request, res: Response) => {
   const data = await GreedyClassicService.placeBet(
     requireUserId(req),
@@ -75,4 +85,4 @@ const getRound = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
-export default { getSnapshot, placeBet, getMyBets, getRoundHistory, getRound };
+export default { getSnapshot, getPublicConfig, placeBet, getMyBets, getRoundHistory, getRound };

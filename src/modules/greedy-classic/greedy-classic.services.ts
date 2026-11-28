@@ -958,8 +958,44 @@ const getRound = async (round_id: string) => {
   };
 };
 
+/**
+ * Public, read-only view of the live configuration (no wallet, no player
+ * identity, no probability weights). Used by the demo page so it mirrors
+ * whatever the admin panel has published.
+ */
+const getPublicConfig = async () => {
+  const runtime = await prisma.greedyClassicRuntimeState.findFirst({
+    where: { game: { code: GREEDY_CLASSIC_GAME_CODE } },
+    select: {
+      active_config_version_id: true,
+      game: { select: { code: true, name: true, status: true } },
+    },
+  });
+  if (!runtime?.active_config_version_id) {
+    throw new AppError(
+      httpStatus.SERVICE_UNAVAILABLE,
+      'Greedy game configuration is unavailable',
+    );
+  }
+  const config = await prisma.greedyClassicConfigVersion.findUnique({
+    where: { id: runtime.active_config_version_id },
+    select: publicConfigSelect,
+  });
+  if (!config) {
+    throw new AppError(
+      httpStatus.SERVICE_UNAVAILABLE,
+      'Greedy game configuration is unavailable',
+    );
+  }
+  return {
+    game: runtime.game,
+    config: { ...config, options: withPayoutMultipliers(config.options) },
+  };
+};
+
 const GreedyClassicService = {
   getSnapshot,
+  getPublicConfig,
   placeBet,
   getMyBets,
   getRoundHistory,
