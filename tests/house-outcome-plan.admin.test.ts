@@ -111,9 +111,86 @@ describe('plan reminders', () => {
     const week = (kept: number) => ({ ...base(), normal_week: { ...base().normal_week, total_wagered: 200_000n, house_kept_pct: kept } });
     expect(codes(week(19.6), 'after')).toContain('AFTER_RECOVERY');
     expect(codes(week(55), 'after')).not.toContain('AFTER_RECOVERY');
+    const close = buildReminders('lucky-77', week(54.996), plan).find((item) => item.code === 'AFTER_RECOVERY')!;
+    expect(close.values.kept_pct).toBe(54.99);
     const off = week(19.6);
     off.config.weekly_guarantee_enabled = false;
     expect(codes(off, 'after')).not.toContain('AFTER_RECOVERY');
     expect(codes(off, 'handled')).not.toContain('WEEKLY_GUARANTEE');
+  });
+
+  /** Apply every suggested change, as an admin saving the forms would. */
+  const apply = (state: any, reminder: { changes: any[] }) => {
+    const next = { ...state, config: { ...state.config }, policy: { ...state.policy } };
+    for (const change of reminder.changes) {
+      const part = change.target === 'house_profit' ? next.config : next.policy;
+      expect(part).toHaveProperty(change.field);
+      part[change.field] = typeof part[change.field] === 'bigint' ? BigInt(change.suggested) : change.suggested;
+    }
+    if (next.config.max_daily_loss_coins !== state.config.max_daily_loss_coins) {
+      next.daily_room += next.config.max_daily_loss_coins - state.config.max_daily_loss_coins;
+    }
+    return next;
+  };
+  const find = (state: any, code: string, over: Partial<typeof plan> = {}) =>
+    buildReminders('lucky-77', state, { ...plan, ...over }).find((item) => item.code === code);
+
+  it('lists both round-cap settings when both are too low (Monkey Wheel: 3 lakh vs 15 lakh)', () => {
+    const state = { ...base(), payouts: [4n, 4n, 4n, 4n].map((mult) => ({ ...payout(mult), max_round_bet: 375_000n })) };
+    const reminder = find(state, 'ROUND_CAP_LOW')!;
+    expect(reminder.changes).toEqual([
+      { target: 'house_profit', field: 'round_payout_cap_pct_of_daily_loss', current: 10, suggested: 50, at_least: true },
+      { target: 'bot_policy', field: 'max_human_payout_per_round', current: '300000', suggested: '1500000', at_least: true },
+    ]);
+    // Changing only one of them does not help; changing both does.
+    for (const change of reminder.changes) expect(find(apply(state, { changes: [change] }), 'ROUND_CAP_LOW')).toBeDefined();
+    expect(find(apply(state, reminder), 'ROUND_CAP_LOW')).toBeUndefined();
+  });
+
+  it('suggests round caps that always work, for every mode, limit and rounding', () => {
+    for (const mode of ['careful', 'balanced', 'open']) {
+      for (const daily of [1n, 7n, 99_999n, 700_001n, 3_000_000n, 90_000_000n]) {
+        for (const pct of [0.01, 3.33, 10, 100]) {
+          for (const bet of [1n, 33_333n, 375_000n, 1_000_003n]) {
+            const state = { ...base(), payouts: [4n, 4n, 4n, 4n].map((mult) => ({ ...payout(mult), max_round_bet: bet })) };
+            Object.assign(state.config, { big_wins_mode: mode, max_daily_loss_coins: daily, round_payout_cap_pct_of_daily_loss: pct });
+            const reminder = find(state, 'ROUND_CAP_LOW');
+            if (!reminder) continue;
+            expect(reminder.changes.length).toBeGreaterThan(0);
+            const fixed = apply(state, reminder);
+            expect(fixed.config.round_payout_cap_pct_of_daily_loss).toBeLessThanOrEqual(100);
+            expect(find(fixed, 'ROUND_CAP_LOW')).toBeUndefined();
+          }
+        }
+      }
+    }
+  });
+
+  it('says when the plan budget would stop the big win anyway', () => {
+    const state = { ...base(), payouts: [4n, 4n, 4n, 4n].map((mult) => ({ ...payout(mult), max_round_bet: 375_000n })) };
+    expect(find(state, 'ROUND_CAP_LOW', { loss_budget: 1_124_999n })!.values).toMatchObject({ net_loss: '1125000', budget: '1124999' });
+    expect(find(state, 'ROUND_CAP_LOW', { loss_budget: 1_125_000n })!.values).not.toHaveProperty('budget');
+    expect(find(state, 'ROUND_CAP_LOW', { loss_budget: null })!.values).not.toHaveProperty('budget');
+  });
+
+  it('suggests values that clear every other reminder', () => {
+    const week = { ...base().normal_week, total_wagered: 200_000n, house_kept_pct: 12 };
+    const cases: Array<[string, any, Partial<typeof plan>]> = [
+      ['BOT_POLICY_OFF', { ...base(), policy: { ...DEFAULT_BOT_POLICY, enabled: false } }, {}],
+      ['DAILY_LIMIT_USED', { ...base(), daily_room: -250_000n }, {}],
+      ['DAILY_LIMIT_USED', { ...base(), daily_room: 0n }, { loss_budget: null }],
+      ['DAILY_LIMIT_BELOW_BUDGET', base(), { loss_budget: 3_000_001n }],
+      ['AFTER_RECOVERY', { ...base(), normal_week: week }, {}],
+      ['AFTER_ANTI_PROFIT', base(), {}],
+      ['AFTER_GIVE_BACK', base(), {}],
+    ];
+    for (const [code, state, over] of cases) {
+      const reminder = find(state, code, over)!;
+      expect(reminder.changes.length).toBeGreaterThan(0);
+      expect(find(apply(state, reminder), code, over)).toBeUndefined();
+    }
+    // Room for the whole budget, on top of what is already lost today.
+    expect(apply(cases[1]![1], find(cases[1]![1], 'DAILY_LIMIT_USED')!).daily_room).toBe(50_000n);
+    expect(find(base(), 'AFTER_NORMAL_TARGET')!.changes[0]).toMatchObject({ field: 'target_house_profit_pct', suggested: null });
   });
 });

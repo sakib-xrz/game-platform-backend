@@ -42,6 +42,17 @@ type GameCode = Exclude<HouseProfitGameCode, 'default'>;
  */
 export type ReminderLevel = 'blocker' | 'warning' | 'handled' | 'after';
 
+/** One setting to change, and the value that resolves the reminder. */
+export type SuggestedChange = {
+  target: 'house_profit' | 'bot_policy';
+  field: string;
+  current: string | number | boolean;
+  /** null = the admin's own choice. */
+  suggested: string | number | boolean | null;
+  /** A higher value works too. */
+  at_least: boolean;
+};
+
 /** The admin panel turns each code into a plain-Bangla explanation. */
 export type Reminder = {
   code:
@@ -67,6 +78,8 @@ export type Reminder = {
   values: Record<string, string | number>;
   /** Which settings to open to change this. */
   fix: 'house_profit' | 'bot_policy' | 'win_targets' | null;
+  /** Every setting that has to change (all of them, not just one). */
+  changes: SuggestedChange[];
 };
 
 type PayoutRow = { config_version_id: string; payout_numerator: bigint; payout_denominator: bigint; max_round_bet: bigint };
@@ -96,12 +109,45 @@ const payoutsAreSafe = (rows: PayoutRow[]): boolean => {
   return by_config.size > 0 && [...by_config.values()].every(canAlwaysAvoidLoss);
 };
 
-/** Most one player could win back on the lowest-paying option with the biggest bet. */
-const smallestMaxWin = (rows: PayoutRow[]): bigint =>
-  rows.reduce<bigint | null>((min, row) => {
+/** Payout, and net cost, of the biggest allowed bet winning on the lowest-paying option. */
+const smallestMaxWin = (rows: PayoutRow[]): { win: bigint; net_loss: bigint } =>
+  rows.reduce<{ win: bigint; net_loss: bigint } | null>((min, row) => {
     const win = (row.max_round_bet * row.payout_numerator) / row.payout_denominator;
-    return min === null || win < min ? win : min;
-  }, null) ?? 0n;
+    return min === null || win < min.win ? { win, net_loss: win - row.max_round_bet } : min;
+  }, null) ?? { win: 0n, net_loss: 0n };
+
+const divideUp = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
+
+/**
+ * The round cap is the lower of two settings (profit rules and bot policy),
+ * scaled by big_wins_mode. Lists each one that is too low for `needed`.
+ */
+const roundCapChanges = (
+  config: Pick<GameState['config'], 'max_daily_loss_coins' | 'round_payout_cap_pct_of_daily_loss' | 'big_wins_mode'>,
+  policy_cap: bigint,
+  needed: bigint,
+): SuggestedChange[] => {
+  const factor = BIG_WINS_MULTIPLIER[config.big_wins_mode];
+  const base = divideUp(needed * factor.denominator, factor.numerator);
+  const daily = config.max_daily_loss_coins;
+  const pct = config.round_payout_cap_pct_of_daily_loss;
+  const rule_cap = percentOfCoins(daily, pct);
+  const changes: SuggestedChange[] = [];
+  if (rule_cap > 0n && rule_cap < base) {
+    // The percentage cannot go above 100, so a small daily limit has to grow too.
+    const pct_needed = base > daily ? 100 : Number(divideUp(base * 10_000n, daily)) / 100;
+    if (base > daily) {
+      changes.push({ target: 'house_profit', field: 'max_daily_loss_coins', current: daily.toString(), suggested: base.toString(), at_least: true });
+    }
+    if (pct < pct_needed) {
+      changes.push({ target: 'house_profit', field: 'round_payout_cap_pct_of_daily_loss', current: pct, suggested: pct_needed, at_least: true });
+    }
+  }
+  if (policy_cap < base) {
+    changes.push({ target: 'bot_policy', field: 'max_human_payout_per_round', current: policy_cap.toString(), suggested: base.toString(), at_least: true });
+  }
+  return changes;
+};
 
 const loadGameState = async (game_code: GameCode, now: Date) => {
   const today = businessDateString(now);
@@ -140,27 +186,56 @@ export const buildReminders = (
 ): Reminder[] => {
   const { config, policy } = state;
   const list: Reminder[] = [];
-  const add = (code: Reminder['code'], level: ReminderLevel, values: Reminder['values'] = {}, fix: Reminder['fix'] = null) =>
-    list.push({ code, level, game_code, values, fix });
+  const add = (code: Reminder['code'], level: ReminderLevel, values: Reminder['values'] = {}, fix: Reminder['fix'] = null, changes: SuggestedChange[] = []) =>
+    list.push({ code, level, game_code, values, fix, changes });
+  const rule = (
+    field: keyof typeof config,
+    suggested: SuggestedChange['suggested'],
+    at_least = false,
+  ): SuggestedChange => {
+    const current = config[field];
+    return { target: 'house_profit', field, current: typeof current === 'bigint' ? current.toString() : current, suggested, at_least };
+  };
+  const biggest = smallestMaxWin(state.payouts);
 
   if (!state.worker_ready) add('WORKER_NOT_READY', plan.running ? 'warning' : 'blocker');
-  if (!policy.enabled) add('BOT_POLICY_OFF', 'blocker', {}, 'bot_policy');
+  if (!policy.enabled) add('BOT_POLICY_OFF', 'blocker', {}, 'bot_policy', [
+    { target: 'bot_policy', field: 'enabled', current: false, suggested: true, at_least: false },
+  ]);
   if (state.active && !plan.running) add('PLAN_RUNNING', 'blocker');
   if (!payoutsAreSafe(state.payouts)) add('UNSAFE_PAYOUTS', 'blocker');
   if (plan.starts_today && state.daily_room <= 0n) {
-    add('DAILY_LIMIT_USED', plan.running ? 'warning' : 'blocker', { limit: config.max_daily_loss_coins.toString() }, 'house_profit');
+    // Covers what is already lost today, plus the plan budget (or one big win).
+    const room = plan.loss_budget ?? (biggest.net_loss > 0n ? biggest.net_loss : 1n);
+    const limit = config.max_daily_loss_coins - state.daily_room + room;
+    add('DAILY_LIMIT_USED', plan.running ? 'warning' : 'blocker', { limit: config.max_daily_loss_coins.toString() }, 'house_profit', [
+      rule('max_daily_loss_coins', limit.toString(), true),
+    ]);
   }
 
   const factor = BIG_WINS_MULTIPLIER[config.big_wins_mode];
   const rule_cap = percentOfCoins(config.max_daily_loss_coins, config.round_payout_cap_pct_of_daily_loss);
   const base_cap = rule_cap > 0n && rule_cap < policy.max_human_payout_per_round ? rule_cap : policy.max_human_payout_per_round;
   const round_cap = (base_cap * factor.numerator) / factor.denominator;
-  const needed = smallestMaxWin(state.payouts);
-  if (round_cap < needed) {
-    add('ROUND_CAP_LOW', 'warning', { cap: round_cap.toString(), needed: needed.toString() }, base_cap === rule_cap ? 'house_profit' : 'bot_policy');
+  if (round_cap < biggest.win) {
+    // With a small budget, higher caps would not allow this win anyway.
+    const budget_stops_it = plan.loss_budget !== null && plan.loss_budget < biggest.net_loss;
+    add(
+      'ROUND_CAP_LOW',
+      'warning',
+      {
+        cap: round_cap.toString(),
+        needed: biggest.win.toString(),
+        ...(budget_stops_it ? { net_loss: biggest.net_loss.toString(), budget: String(plan.loss_budget) } : {}),
+      },
+      base_cap === rule_cap ? 'house_profit' : 'bot_policy',
+      roundCapChanges(config, policy.max_human_payout_per_round, biggest.win),
+    );
   }
   if (plan.loss_budget !== null && config.max_daily_loss_coins < plan.loss_budget) {
-    add('DAILY_LIMIT_BELOW_BUDGET', 'warning', { limit: config.max_daily_loss_coins.toString(), budget: plan.loss_budget.toString() }, 'house_profit');
+    add('DAILY_LIMIT_BELOW_BUDGET', 'warning', { limit: config.max_daily_loss_coins.toString(), budget: plan.loss_budget.toString() }, 'house_profit', [
+      rule('max_daily_loss_coins', plan.loss_budget.toString(), true),
+    ]);
   }
   if (state.targets.length) {
     const left = state.targets.reduce((sum, t) => (t.target_coins > t.won_coins ? sum + t.target_coins - t.won_coins : sum), 0n);
@@ -173,17 +248,22 @@ export const buildReminders = (
   if (config.give_back_lost_pct > 0) add('GIVE_BACK', 'handled', { pct: config.give_back_lost_pct });
   add('COOLING_AND_JACKPOT', 'handled');
 
-  add('AFTER_NORMAL_TARGET', 'after', { profit_pct: config.target_house_profit_pct }, 'house_profit');
+  add('AFTER_NORMAL_TARGET', 'after', { profit_pct: config.target_house_profit_pct }, 'house_profit', [
+    rule('target_house_profit_pct', null),
+  ]);
   const week = state.normal_week;
   if (
     config.weekly_guarantee_enabled &&
     week.total_wagered > config.weekly_min_wagered_coins &&
     week.house_kept_pct < config.min_weekly_profit_pct
   ) {
-    add('AFTER_RECOVERY', 'after', { kept_pct: Number(week.house_kept_pct.toFixed(1)), min_pct: config.min_weekly_profit_pct }, 'house_profit');
+    // Rounded down, so 54.996% is never shown as the 55% it missed.
+    add('AFTER_RECOVERY', 'after', { kept_pct: Math.floor(week.house_kept_pct * 100) / 100, min_pct: config.min_weekly_profit_pct }, 'house_profit', [
+      rule('weekly_guarantee_enabled', false),
+    ]);
   }
-  if (config.anti_profit_exit_enabled) add('AFTER_ANTI_PROFIT', 'after', {}, 'house_profit');
-  if (config.give_back_lost_pct > 0) add('AFTER_GIVE_BACK', 'after', { pct: config.give_back_lost_pct }, 'house_profit');
+  if (config.anti_profit_exit_enabled) add('AFTER_ANTI_PROFIT', 'after', {}, 'house_profit', [rule('anti_profit_exit_enabled', false)]);
+  if (config.give_back_lost_pct > 0) add('AFTER_GIVE_BACK', 'after', { pct: config.give_back_lost_pct }, 'house_profit', [rule('give_back_lost_pct', 0)]);
   return list;
 };
 
