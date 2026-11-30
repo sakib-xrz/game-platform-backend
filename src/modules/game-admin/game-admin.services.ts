@@ -11,6 +11,7 @@ import {
   Prisma,
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
+import { voidPlanRound } from '@/modules/game-bot/outcome-plan.service';
 import prisma from '@/lib/prisma';
 import { GREEDY_GAME_CODE, GREEDY_SOCKET_ROOM } from '@/modules/greedy/greedy.constant';
 import type { CancelRoundBody, CreateGreedyConfigBody } from './game-admin.validation';
@@ -260,6 +261,7 @@ const cancelCurrentRound = async (payload: CancelRoundBody, context: AdminAuditC
     if (cancellation.count !== 1) {
       throw new AppError(httpStatus.CONFLICT, 'Round can only be cancelled before the result is prepared');
     }
+    await voidPlanRound(tx, 'greedy', round.id);
     const cancelled = await tx.greedyRound.findUniqueOrThrow({ where: { id: round.id } });
     await writeAdminAudit(tx, { ...context, approval_request_id: payload.approval_id, outcome: 'success' }, { action: 'greedy.round.cancelled', entity_type: 'greedy_round', entity_id: round.id, new_values: { reason: payload.reason } });
     if (payload.approval_id) await markApprovalApplied(tx, payload.approval_id, context);

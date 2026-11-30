@@ -28,6 +28,7 @@ import { buildTeenPattiResultCommitment } from '@/modules/teen-patti/teen-patti.
 import { withSerializableRetry } from '@/modules/greedy/greedy.utils';
 import { logger } from '@/utils/logger';
 import { selectRoundWinner } from '@/modules/game-bot/select-round-winner';
+import { finishPlanRound, reservePlanRound, withFreshPlanDecision } from '@/modules/game-bot/outcome-plan.service';
 import { loadTeenPattiRoundBets } from '@/modules/game-bot/biased-round';
 import { getGameBotPolicy } from '@/modules/game-bot/bot-policy';
 import { isBotUserIdSync } from '@/modules/game-bot/bot-identity';
@@ -270,6 +271,7 @@ const applyBiasedResultAtLock = async (round_id: string): Promise<void> => {
     bets: round_bets,
     policy,
     game_code: 'teen-patti',
+    round_started_at: round.betting_started_at ?? round.created_at,
   });
 
   // Keep the first card of each deck exactly as players saw it while betting.
@@ -296,6 +298,9 @@ const applyBiasedResultAtLock = async (round_id: string): Promise<void> => {
   }
   const winner = deal.hands[deal.winner_index];
   if (!winner) throw new Error('Teen Patti biased deal produced no winner');
+  if (biased.plan_reservation && winner.option_id !== biased.option_id) {
+    throw new Error('Teen Patti deal does not match the planned winner');
+  }
 
   const database_now_rows = await prisma.$queryRaw<Array<{ database_now: Date }>>(
     Prisma.sql`SELECT CURRENT_TIMESTAMP AS database_now`,
@@ -338,6 +343,7 @@ const applyBiasedResultAtLock = async (round_id: string): Promise<void> => {
     ) {
       return;
     }
+    await reservePlanRound(tx, round.id, biased.plan_reservation);
 
     await tx.teenPattiRoundResult.update({
       where: { round_id: round.id },
@@ -952,6 +958,7 @@ const settleRoundBatch = async (round_id: string): Promise<void> => {
         data: { status: TeenPattiRoundStatus.settled, settled_at },
       });
       if (!updated.count) return false;
+      await finishPlanRound(tx, 'teen-patti', round_id);
 
       await tx.outboxEvent.create({
         data: {
@@ -1112,7 +1119,8 @@ const processCurrentRound = async (
       await lockRound(round.id);
       break;
     case TeenPattiRoundStatus.betting_locked:
-      await applyBiasedResultAtLock(round.id);
+      // If this still fails it throws, so the pre-dealt cards are never drawn instead.
+      await withFreshPlanDecision(() => applyBiasedResultAtLock(round.id));
       await startDrawingAfterLock(round.id);
       break;
     case TeenPattiRoundStatus.result_ready:

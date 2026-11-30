@@ -307,7 +307,14 @@ const paidBackPct = (stat: DailyHouseFinancialSummary): number =>
 
 const overview = async (period: Period) => {
   const today = getTodayDateString();
-  const summary = await statForPeriod(ALL_GAMES_CODE, period, today);
+  const now = new Date();
+  const [summary, plans] = await Promise.all([
+    statForPeriod(ALL_GAMES_CODE, period, today),
+    prisma.houseOutcomePlan.findMany({
+      where: { status: 'active', starts_at: { lte: now }, OR: [{ ends_at: null }, { ends_at: { gt: now } }] },
+      select: { game_code: true, direction: true, target_bps: true },
+    }),
+  ]);
 
   const games = await Promise.all(
     HOUSE_PROFIT_PLAYABLE_GAMES.map(async (game_code) => {
@@ -315,9 +322,15 @@ const overview = async (period: Period) => {
         statForPeriod(game_code, period, today),
         getEffectiveConfig(game_code),
       ]);
-      const target = effective.config.target_house_profit_pct;
-      const status: 'no_bets' | 'meeting_target' | 'below_target' | 'losing' =
-        stat.total_bets === 0
+      const plan = plans.find((item) => item.game_code === game_code);
+      // A planned loss is negative, and is never reported as a missed target.
+      const target = plan
+        ? (plan.direction === 'loss' ? -plan.target_bps : plan.target_bps) / 100
+        : effective.config.target_house_profit_pct;
+      const status: 'no_bets' | 'plan_running' | 'meeting_target' | 'below_target' | 'losing' =
+        plan
+          ? 'plan_running'
+          : stat.total_bets === 0
           ? 'no_bets'
           : stat.house_profit < 0n
             ? 'losing'
@@ -381,6 +394,7 @@ const overview = async (period: Period) => {
         below_target: count('below_target'),
         losing: count('losing'),
         no_bets: count('no_bets'),
+        plan_running: count('plan_running'),
       },
     },
     games,

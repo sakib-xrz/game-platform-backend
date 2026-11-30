@@ -10,6 +10,7 @@ import { requireAdminIdempotency } from '@/middlewares/admin-idempotency';
 import validateRequest from '@/middlewares/validate-request';
 import { requestAuditContext } from '@/modules/admin/admin.request';
 import type { AdminAuditContext } from '@/modules/admin/admin.services';
+import { subtractPlanDailyStat } from '@/modules/game-bot/outcome-plan.service';
 import { getRollupStatus } from '@/modules/analytics/analytics.rollup';
 import { getUserWalletContext } from '@/modules/platform-integration/seamless-wallet.services';
 import {
@@ -374,6 +375,7 @@ const subtractFromTotals = async (tx: Tx, plan: Plan) => {
       WHERE user_id = ${user_id}`;
   }
   if (!count) return;
+  await subtractPlanDailyStat(tx, { game_code: stats_code, round_id: plan.round.id, stat_date, wagered, paid_out: paid });
   await tx.$executeRaw`
     UPDATE daily_game_house_stats SET
       total_wagered = GREATEST(0, total_wagered - ${wagered}),

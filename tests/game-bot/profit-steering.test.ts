@@ -16,6 +16,7 @@ describe('Profit Steering Engine (60:40 Company vs Player)', () => {
     vi.spyOn(prisma.gamePlayerRiskState, 'findMany').mockResolvedValue([] as any);
     vi.spyOn(prisma.dailyPlayerGameStat, 'findMany').mockResolvedValue([] as any);
     vi.spyOn(prisma.dailyPlayerGameStat, 'groupBy').mockResolvedValue([] as any);
+    vi.spyOn(prisma.houseOutcomePlanDailyStat, 'findMany').mockResolvedValue([] as any);
   });
 
   afterEach(() => {
@@ -196,6 +197,25 @@ describe('Profit Steering Engine (60:40 Company vs Player)', () => {
     expect(decision.max_allowed_human_payout).toBe(2000n); // 20% max payout to recover weekly 60%
     expect(decision.allowed_option_ids).not.toContain('opt_apple'); // apple pays 20,000 > 2,000
     expect(decision.allowed_option_ids).toContain('opt_empty');
+  });
+
+  it('leaves plan rounds out of the weekly guarantee, but not out of the daily loss limit', async () => {
+    const row = (total_wagered: bigint, total_paid_out: bigint) => [{ total_wagered, total_paid_out, total_bets: 1, total_players: 1 }];
+    const bets: BiasedBetStake[] = [{ user_id: 'human_1', option_id: 'opt_apple', amount: 1000n, is_bot: false }];
+    const decide = () => evaluateHouseProfitSteering({ game_code: 'greedy', options, bets });
+
+    // Week: 1M normal at 60% kept, plus 1M of planned loss at 130% return.
+    const house = vi.spyOn(prisma.dailyGameHouseStat, 'findMany');
+    const plan = vi.spyOn(prisma.houseOutcomePlanDailyStat, 'findMany');
+    house.mockImplementation((async (args: any) => (args.where.stat_date.in.length === 7 ? row(2_000_000n, 1_700_000n) : [])) as any);
+    expect((await decide()).mode).toBe('WEEKLY_GUARANTEE_RECOVERY');
+    plan.mockImplementation((async (args: any) => (args.where.stat_date.in.length === 7 ? row(1_000_000n, 1_300_000n) : [])) as any);
+    expect((await decide()).mode).toBe('TARGET_60_40_ENFORCED');
+
+    // Today's whole loss came from the plan: the daily limit still stops it.
+    house.mockImplementation((async (args: any) => (args.where.stat_date.in.length === 1 ? row(1_000_000n, 4_500_000n) : [])) as any);
+    plan.mockImplementation((async (args: any) => (args.where.stat_date.in.length === 1 ? row(1_000_000n, 4_500_000n) : [])) as any);
+    expect((await decide()).mode).toBe('CIRCUIT_BREAKER_EMERGENCY');
   });
 
   it('does not trip the circuit breaker when the daily loss limit is 0 (unset)', async () => {

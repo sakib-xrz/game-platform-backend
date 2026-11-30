@@ -2,6 +2,7 @@ import express from 'express';
 import { requireAdminPermission } from '@/middlewares/admin-permission';
 import { requireAdminIdempotency } from '@/middlewares/admin-idempotency';
 import validateRequest from '@/middlewares/validate-request';
+import HouseOutcomePlanRoutes from './house-outcome-plan.routes';
 import HouseProfitAdminController from './house-profit.controller';
 import {
   houseProfitApplySchema,
@@ -14,6 +15,7 @@ import {
 // adminAuth + adminPasswordGate already run in GameAdminRoutes.
 export const HouseProfitAdminRoutes = express.Router();
 
+HouseProfitAdminRoutes.use('/plans', HouseOutcomePlanRoutes);
 HouseProfitAdminRoutes.get('/overview', requireAdminPermission('game.read'), validateRequest(houseProfitOverviewSchema), HouseProfitAdminController.getOverview);
 HouseProfitAdminRoutes.get('/live', requireAdminPermission('game.read'), HouseProfitAdminController.getLive);
 

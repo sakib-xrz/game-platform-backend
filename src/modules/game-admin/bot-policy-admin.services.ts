@@ -29,6 +29,21 @@ export const getEffectiveBotPolicy = async (game_code: HouseProfitGameCode) => {
   } as const;
 };
 
+/** A running plan needs the bot policy, so it cannot be turned off under it. */
+const assertPlansKeepPolicy = async (tx: Prisma.TransactionClient) => {
+  const plans = await tx.houseOutcomePlan.findMany({
+    where: { status: 'active', OR: [{ ends_at: null }, { ends_at: { gt: new Date() } }] },
+    select: { game_code: true },
+  });
+  if (!plans.length) return;
+  const rows = await tx.gameBotPolicy.findMany({ select: { code: true, enabled: true } });
+  const enabled = new Map(rows.map((row) => [row.code, row.enabled]));
+  const is_on = (game_code: string) => enabled.get(game_code) ?? enabled.get('default') ?? DEFAULT_BOT_POLICY.enabled;
+  if (plans.some((plan) => !is_on(plan.game_code))) {
+    throw new AppError(httpStatus.CONFLICT, 'Stop the running profit/loss plan before turning off the bot policy');
+  }
+};
+
 const asJson = (policy: GameBotPolicyConfig) => toJsonSafe(policy) as unknown as Prisma.InputJsonObject;
 
 const update = async (game_code: HouseProfitGameCode, body: BotPolicyUpdateBody, context: AdminAuditContext) => {
@@ -45,6 +60,7 @@ const update = async (game_code: HouseProfitGameCode, body: BotPolicyUpdateBody,
     } else {
       await tx.gameBotPolicy.deleteMany({ where: { code: game_code } });
     }
+    await assertPlansKeepPolicy(tx);
     await writeAdminAudit(tx, { ...context, outcome: 'success' }, {
       action: 'game_bot_policy.updated',
       entity_type: AUDIT_ENTITY,

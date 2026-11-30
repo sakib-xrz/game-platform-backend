@@ -31,6 +31,7 @@ import { secureRandomBigIntBelow } from '@/utils/crypto-rng';
 import { sha256 } from '@/utils/hash';
 import { logger } from '@/utils/logger';
 import { selectRoundWinner } from '@/modules/game-bot/select-round-winner';
+import { finishPlanRound, reservePlanRound, withFreshPlanDecision } from '@/modules/game-bot/outcome-plan.service';
 import { getGameBotPolicy } from '@/modules/game-bot/bot-policy';
 import { isBotUserIdSync } from '@/modules/game-bot/bot-identity';
 import {
@@ -230,6 +231,7 @@ const generateResult = async (round_id: string): Promise<void> => {
     bets: round_bets,
     policy,
     game_code: 'greedy',
+    round_started_at: round.betting_started_at ?? round.created_at,
   });
   const winner = options.find((option) => option.id === biased.option_id) ?? options[options.length - 1];
   if (!winner) throw new Error('Greedy result winner could not be selected');
@@ -251,6 +253,7 @@ const generateResult = async (round_id: string): Promise<void> => {
   await withSerializableRetry(async (tx) => {
     const current = await tx.greedyRound.findUnique({ where: { id: round.id }, include: { result: true } });
     if (!current || current.status !== GreedyRoundStatus.betting_locked || current.result) return;
+    await reservePlanRound(tx, round.id, biased.plan_reservation);
 
     await tx.greedyRoundResult.create({
       data: {
@@ -555,6 +558,7 @@ const settleRoundBatch = async (round_id: string): Promise<void> => {
         data: { status: GreedyRoundStatus.settled, settled_at },
       });
       if (!updated.count) return false;
+      await finishPlanRound(tx, 'greedy', round_id);
 
       await tx.outboxEvent.create({
         data: {
@@ -712,7 +716,7 @@ const processCurrentRound = async (round_id: string): Promise<void> => {
       await lockRound(round.id);
       break;
     case GreedyRoundStatus.betting_locked:
-      await generateResult(round.id);
+      await withFreshPlanDecision(() => generateResult(round.id));
       break;
     case GreedyRoundStatus.result_ready:
       await startDrawing(round.id);

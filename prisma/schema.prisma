@@ -1904,3 +1904,77 @@ model PlayerWinTarget {
   @@index([status, created_at])
   @@map("player_win_targets")
 }
+
+/// Admin-set company profit/loss plan for one game. While it runs, it replaces
+/// the normal profit-steering rules of that game (money limits still apply).
+model HouseOutcomePlan {
+  id                  String    @id @default(cuid())
+  /// Plans started together ("all games") share one group id.
+  group_id            String
+  game_code           String
+  /// 'profit' or 'loss'
+  direction           String
+  /// Size of the target in basis points (1000 = 10%), always positive.
+  target_bps          Int
+  /// Most the company may lose (net) over the whole plan. Required for loss plans.
+  loss_budget_coins   BigInt?
+  /// Only rounds whose betting opened at or after this moment belong to the plan.
+  starts_at           DateTime
+  ends_at             DateTime?
+  /// 'active' (also while waiting for starts_at), 'completed' or 'stopped'
+  status              String    @default("active")
+  end_reason          String?
+  reason              String
+  created_by_admin_id String?
+  ended_by_admin_id   String?
+  created_at          DateTime  @default(now())
+  ended_at            DateTime?
+
+  rounds HouseOutcomePlanRound[]
+
+  @@index([game_code, created_at])
+  @@index([status])
+  @@index([group_id])
+  @@map("house_outcome_plans")
+}
+
+/// One row per round decided by a plan, written in the same transaction as the
+/// round result. These rows are the only source of a plan's totals.
+model HouseOutcomePlanRound {
+  id               String    @id @default(cuid())
+  plan_id          String
+  game_code        String
+  round_id         String
+  /// 'reserved' (result drawn), 'settled' or 'void' (cancelled after the draw)
+  status           String    @default("reserved")
+  reserved_stake   BigInt
+  reserved_payout  BigInt
+  actual_stake     BigInt    @default(0)
+  actual_payout    BigInt    @default(0)
+  /// Real players in the round when the result was drawn.
+  human_user_ids   String[]
+  target_reachable Boolean
+  /// A money limit removed at least one option this round.
+  limited          Boolean   @default(false)
+  created_at       DateTime  @default(now())
+  settled_at       DateTime?
+
+  plan HouseOutcomePlan @relation(fields: [plan_id], references: [id], onDelete: Restrict)
+
+  @@unique([game_code, round_id])
+  @@index([plan_id, status])
+  @@map("house_outcome_plan_rounds")
+}
+
+/// Part of daily_game_house_stats that came from plan rounds. Written in the
+/// same transaction, on the same date, so the normal rules can leave it out.
+model HouseOutcomePlanDailyStat {
+  game_code      String
+  stat_date      String
+  total_wagered  BigInt   @default(0)
+  total_paid_out BigInt   @default(0)
+  updated_at     DateTime @default(now())
+
+  @@id([game_code, stat_date])
+  @@map("house_outcome_plan_daily_stats")
+}

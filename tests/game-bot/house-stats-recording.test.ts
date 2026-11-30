@@ -23,6 +23,8 @@ const fakeTx = (inserted: boolean[]) => {
     }),
     // No active win targets in these scenarios.
     playerWinTarget: { findFirst: vi.fn(async () => null) },
+    // ...and these rounds do not belong to a profit/loss plan.
+    houseOutcomePlanRound: { findUnique: vi.fn(async () => null) },
     gamePlayerRiskState: {
       upsert: vi.fn(async (args: any) => {
         risk_upserts.push(args);

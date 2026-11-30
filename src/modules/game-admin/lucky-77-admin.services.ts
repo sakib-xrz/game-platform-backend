@@ -11,6 +11,7 @@ import {
   Prisma,
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
+import { voidPlanRound } from '@/modules/game-bot/outcome-plan.service';
 import prisma from '@/lib/prisma';
 import { LUCKY_77_GAME_CODE, LUCKY_77_SOCKET_ROOM } from '@/modules/lucky-77/lucky-77.constant';
 import type { CancelRoundBody, CreateLucky77ConfigBody } from './game-admin.validation';
@@ -255,6 +256,7 @@ const cancelCurrentRound = async (payload: CancelRoundBody, context: AdminAuditC
     if (cancellation.count !== 1) {
       throw new AppError(httpStatus.CONFLICT, 'Round can only be cancelled before the result is prepared');
     }
+    await voidPlanRound(tx, 'lucky-77', round.id);
     const cancelled = await tx.lucky77Round.findUniqueOrThrow({ where: { id: round.id } });
     await writeAdminAudit(tx, { ...context, approval_request_id: payload.approval_id, outcome: 'success' }, { action: 'lucky_77.round.cancelled', entity_type: 'lucky_77_round', entity_id: round.id, new_values: { reason: payload.reason } });
     if (payload.approval_id) await markApprovalApplied(tx, payload.approval_id, context);

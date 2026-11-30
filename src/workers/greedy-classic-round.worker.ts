@@ -27,6 +27,7 @@ import {
 import { sha256 } from '@/utils/hash';
 import { logger } from '@/utils/logger';
 import { selectRoundWinner } from '@/modules/game-bot/select-round-winner';
+import { finishPlanRound, reservePlanRound, withFreshPlanDecision } from '@/modules/game-bot/outcome-plan.service';
 import { loadGreedyClassicRoundBets } from '@/modules/game-bot/biased-round';
 import { getGameBotPolicy } from '@/modules/game-bot/bot-policy';
 import { isBotUserIdSync } from '@/modules/game-bot/bot-identity';
@@ -226,6 +227,7 @@ const generateResult = async (round_id: string): Promise<void> => {
     bets: round_bets,
     policy,
     game_code: 'greedy-classic',
+    round_started_at: round.betting_started_at ?? round.created_at,
   });
   const winner = options.find((option) => option.id === biased.option_id) ?? options[options.length - 1];
   if (!winner) throw new Error('Greedy result winner could not be selected');
@@ -247,6 +249,7 @@ const generateResult = async (round_id: string): Promise<void> => {
   await withSerializableRetry(async (tx) => {
     const current = await tx.greedyClassicRound.findUnique({ where: { id: round.id }, include: { result: true } });
     if (!current || current.status !== GreedyClassicRoundStatus.betting_locked || current.result) return;
+    await reservePlanRound(tx, round.id, biased.plan_reservation);
 
     await tx.greedyClassicRoundResult.create({
       data: {
@@ -575,6 +578,7 @@ const settleRoundBatch = async (round_id: string): Promise<void> => {
         data: { status: GreedyClassicRoundStatus.settled, settled_at },
       });
       if (!updated.count) return false;
+      await finishPlanRound(tx, 'greedy-classic', round_id);
 
       await tx.outboxEvent.create({
         data: {
@@ -732,7 +736,7 @@ const processCurrentRound = async (round_id: string): Promise<void> => {
       await lockRound(round.id);
       break;
     case GreedyClassicRoundStatus.betting_locked:
-      await generateResult(round.id);
+      await withFreshPlanDecision(() => generateResult(round.id));
       break;
     case GreedyClassicRoundStatus.result_ready:
       await startDrawing(round.id);

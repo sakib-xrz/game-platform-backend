@@ -81,6 +81,13 @@ export const ERROR_CODES = [
   // player win targets
   'WIN_TARGET_EXISTS',
   'WIN_TARGET_NOT_FOUND',
+  // company profit/loss plans
+  'OUTCOME_PLAN_OUTDATED',
+  'OUTCOME_PLAN_BLOCKED',
+  'OUTCOME_PLAN_BUDGET_MISMATCH',
+  'OUTCOME_PLAN_RUNNING',
+  'OUTCOME_PLAN_NOT_FOUND',
+  'OUTCOME_PLAN_NEEDS_POLICY',
   // data purge
   'PURGE_NOT_FOUND',
   'PURGE_ROUND_RUNNING',
@@ -122,7 +129,7 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
   [/^Change the temporary admin password/, 'ADMIN_PASSWORD_CHANGE_REQUIRED'],
   [/^Password must be between/, 'PASSWORD_TOO_WEAK'],
   [/^New password must differ/, 'PASSWORD_REUSED'],
-  [/^(Insufficient admin permission|You do not have permission to manage admin accounts|You cannot assign that admin role|You cannot manage this admin account|Only a super admin can manage policy|Only a game admin can .*)$/, 'PERMISSION_DENIED'],
+  [/^(Insufficient admin permission|You do not have permission to manage admin accounts|You cannot assign that admin role|You cannot manage this admin account|Only a super admin can manage policy|Only a game admin can .*|Your role cannot start or stop profit\/loss plans)$/, 'PERMISSION_DENIED'],
   [/^(An admin with this email already exists|This email is already registered to another admin account.*)$/, 'ADMIN_EMAIL_TAKEN'],
   [/^The last active (dev )?super admin cannot be disabled or demoted$/, 'LAST_SUPER_ADMIN'],
   [/^Admin user not found$/, 'ADMIN_NOT_FOUND'],
@@ -195,6 +202,12 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
 
   [/^This player already has a running win target$/, 'WIN_TARGET_EXISTS'],
   [/^Win target not found or already ended$/, 'WIN_TARGET_NOT_FOUND'],
+  [/^Settings changed after the plan was checked/, 'OUTCOME_PLAN_OUTDATED'],
+  [/^Fix the blocking reminders before starting the plan$/, 'OUTCOME_PLAN_BLOCKED'],
+  [/^The confirmed total budget does not match the plan budget$/, 'OUTCOME_PLAN_BUDGET_MISMATCH'],
+  [/^A profit\/loss plan is already running for this game$/, 'OUTCOME_PLAN_RUNNING'],
+  [/^Profit\/loss plan not found or already ended$/, 'OUTCOME_PLAN_NOT_FOUND'],
+  [/^Stop the running profit\/loss plan before turning off the bot policy$/, 'OUTCOME_PLAN_NEEDS_POLICY'],
   [/^No round or bet exists with this ID$/, 'PURGE_NOT_FOUND'],
   [/^This round is still running; only finished rounds can be deleted$/, 'PURGE_ROUND_RUNNING'],
   [/^Dashboard totals have not reached this round yet/, 'PURGE_TOO_RECENT'],

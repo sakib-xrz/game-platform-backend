@@ -23,6 +23,7 @@ import {
   runGreedyClassicTick,
 } from '@/workers/greedy-classic-round.worker';
 import { runBotOrchestratorTick } from '@/modules/game-bot/bot-orchestrator';
+import { announcePlanWorker } from '@/modules/game-bot/outcome-plan-worker';
 import { refreshBotIdentityCache } from '@/modules/game-bot/bot-identity';
 import { runSeamlessTransferTick } from '@/modules/platform-integration/seamless-transfer.services';
 import { runAnalyticsRollupTick } from '@/modules/analytics/analytics.rollup';
@@ -69,6 +70,7 @@ const startHealthServer = (port: number): Promise<http.Server> =>
   });
 
 const refreshLeadership = (): Promise<void> => {
+  void announcePlanWorker(config.worker_instance_id);
   if (lease_refresh_task) return lease_refresh_task;
 
   const task = (async () => {

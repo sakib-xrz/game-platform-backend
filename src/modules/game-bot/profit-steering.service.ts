@@ -6,6 +6,7 @@ import type { BiasedBetStake, BiasedOption } from '@/modules/game-bot/biased-out
 import { logger } from '@/utils/logger';
 import { businessDateString, dateRangeEndingAt } from '@/utils/business-date';
 import { recordWinTargetProgress } from './player-win-target';
+import { loadPlanStatsForDates, recordPlanSettlement } from './outcome-plan.service';
 
 export type BigWinsMode = 'careful' | 'balanced' | 'open';
 
@@ -77,41 +78,48 @@ export const getTodayDateString = (now = new Date()): string => businessDateStri
 /** Aggregate key that means "every game together". */
 export const ALL_GAMES_CODE = 'all';
 
+/** Like getGameHouseProfitConfig, but a database error is thrown, not hidden. */
+export const loadGameHouseProfitConfig = async (
+  game_code = 'default',
+): Promise<HouseProfitConfigData> => {
+  const config = await prisma.gameHouseProfitConfig.findFirst({
+    where: {
+      game_code: { in: [game_code, 'default'] },
+    },
+    orderBy: {
+      game_code: game_code === 'default' ? 'asc' : 'desc',
+    },
+  });
+
+  if (!config) return DEFAULT_HOUSE_PROFIT_CONFIG;
+
+  return {
+    id: config.id,
+    game_code: config.game_code,
+    target_house_profit_pct: config.target_house_profit_pct,
+    target_player_rtp_pct: config.target_player_rtp_pct,
+    max_daily_loss_coins: config.max_daily_loss_coins,
+    give_back_lost_pct: config.give_back_lost_pct,
+    give_back_window_days: config.give_back_window_days,
+    big_wins_mode: config.big_wins_mode as BigWinsMode,
+    weekly_guarantee_enabled: config.weekly_guarantee_enabled,
+    min_weekly_profit_pct: config.min_weekly_profit_pct,
+    anti_profit_exit_enabled: config.anti_profit_exit_enabled,
+    round_payout_cap_pct_of_daily_loss: config.round_payout_cap_pct_of_daily_loss,
+    weekly_recovery_payout_cap_pct: config.weekly_recovery_payout_cap_pct,
+    weekly_min_wagered_coins: config.weekly_min_wagered_coins,
+    rtp_floor_pct: config.rtp_floor_pct,
+    rtp_ceiling_pct: config.rtp_ceiling_pct,
+    give_back_rtp_ceiling_pct: config.give_back_rtp_ceiling_pct,
+  };
+};
+
 /** Load house profit configuration for a specific game, falling back to 'default' */
 export const getGameHouseProfitConfig = async (
   game_code = 'default',
 ): Promise<HouseProfitConfigData> => {
   try {
-    const config = await prisma.gameHouseProfitConfig.findFirst({
-      where: {
-        game_code: { in: [game_code, 'default'] },
-      },
-      orderBy: {
-        game_code: game_code === 'default' ? 'asc' : 'desc',
-      },
-    });
-
-    if (!config) return DEFAULT_HOUSE_PROFIT_CONFIG;
-
-    return {
-      id: config.id,
-      game_code: config.game_code,
-      target_house_profit_pct: config.target_house_profit_pct,
-      target_player_rtp_pct: config.target_player_rtp_pct,
-      max_daily_loss_coins: config.max_daily_loss_coins,
-      give_back_lost_pct: config.give_back_lost_pct,
-      give_back_window_days: config.give_back_window_days,
-      big_wins_mode: config.big_wins_mode as BigWinsMode,
-      weekly_guarantee_enabled: config.weekly_guarantee_enabled,
-      min_weekly_profit_pct: config.min_weekly_profit_pct,
-      anti_profit_exit_enabled: config.anti_profit_exit_enabled,
-      round_payout_cap_pct_of_daily_loss: config.round_payout_cap_pct_of_daily_loss,
-      weekly_recovery_payout_cap_pct: config.weekly_recovery_payout_cap_pct,
-      weekly_min_wagered_coins: config.weekly_min_wagered_coins,
-      rtp_floor_pct: config.rtp_floor_pct,
-      rtp_ceiling_pct: config.rtp_ceiling_pct,
-      give_back_rtp_ceiling_pct: config.give_back_rtp_ceiling_pct,
-    };
+    return await loadGameHouseProfitConfig(game_code);
   } catch (error) {
     logger.warn('Failed to load GameHouseProfitConfig, using default', { error, game_code });
     return DEFAULT_HOUSE_PROFIT_CONFIG;
@@ -364,6 +372,13 @@ export const recordSettledRoundFinancials = async (
       total_players = t.total_players + EXCLUDED.total_players,
       updated_at = CURRENT_TIMESTAMP
   `);
+
+  await recordPlanSettlement(tx, {
+    game_code: input.game_code,
+    round_id: input.round_id,
+    stat_date,
+    players: [...per_user].map(([user_id, totals]) => ({ user_id, stake: totals.stake, payout: totals.payout })),
+  });
 };
 
 export type SteeringDecision = {
@@ -373,7 +388,8 @@ export type SteeringDecision = {
     | 'ANTI_PROFIT_EXIT_BLOCKED'
     | 'GIVE_BACK_BOOST'
     | 'TARGET_60_40_ENFORCED'
-    | 'NATURAL_BALANCED';
+    | 'NATURAL_BALANCED'
+    | 'OUTCOME_PLAN';
   allowed_option_ids: string[];
   /** 0 means "no extra cap from the profit engine". */
   max_allowed_human_payout: bigint;
@@ -383,7 +399,7 @@ export type SteeringDecision = {
 };
 
 /** Per-round human payout cap derived from the daily loss limit (0 = none). */
-const roundPayoutCap = (config: HouseProfitConfigData): bigint =>
+export const roundPayoutCap = (config: HouseProfitConfigData): bigint =>
   percentOfCoins(config.max_daily_loss_coins, config.round_payout_cap_pct_of_daily_loss);
 
 /** Calculate payout for an option */
@@ -410,12 +426,36 @@ export const evaluateHouseProfitSteering = async (input: {
   return { ...decision, big_wins_mode: config.big_wins_mode };
 };
 
+/** The summary without rounds that a company profit/loss plan decided. */
+export const withoutPlanRounds = (
+  stat: DailyHouseFinancialSummary,
+  plan: { wagered: bigint; paid_out: bigint },
+): DailyHouseFinancialSummary => {
+  if (plan.wagered === 0n && plan.paid_out === 0n) return stat;
+  const total_wagered = stat.total_wagered > plan.wagered ? stat.total_wagered - plan.wagered : 0n;
+  const total_paid_out = stat.total_paid_out > plan.paid_out ? stat.total_paid_out - plan.paid_out : 0n;
+  return {
+    ...stat,
+    total_wagered,
+    total_paid_out,
+    house_profit: total_wagered - total_paid_out,
+    house_kept_pct: keptPct(total_wagered, total_paid_out),
+  };
+};
+
 const decideSteering = async (
   config: HouseProfitConfigData,
   input: { game_code: string; options: BiasedOption[]; bets: BiasedBetStake[] },
 ): Promise<Omit<SteeringDecision, 'big_wins_mode'>> => {
-  const todayStat = await getDailyHouseStat(input.game_code);
-  const weeklyStat = await getRolling7DayHouseStat(input.game_code);
+  const today = getTodayDateString();
+  // The daily loss limit counts every round. The profit targets leave out
+  // rounds decided by a plan, or a planned loss would be clawed back here.
+  const fullTodayStat = await getDailyHouseStat(input.game_code, today);
+  const todayStat = withoutPlanRounds(fullTodayStat, await loadPlanStatsForDates(input.game_code, [today]));
+  const weeklyStat = withoutPlanRounds(
+    await getRolling7DayHouseStat(input.game_code, today),
+    await loadPlanStatsForDates(input.game_code, dateRangeEndingAt(today, 7)),
+  );
 
   const human_bets = input.bets.filter((b) => !b.is_bot);
   const total_human_stake = human_bets.reduce((sum, b) => sum + b.amount, 0n);
@@ -460,8 +500,8 @@ const decideSteering = async (
   // just because the day has not made a profit yet.
   const daily_loss_limit_hit =
     config.max_daily_loss_coins > 0n &&
-    todayStat.house_profit < 0n &&
-    todayStat.house_profit <= -config.max_daily_loss_coins;
+    fullTodayStat.house_profit < 0n &&
+    fullTodayStat.house_profit <= -config.max_daily_loss_coins;
   if (daily_loss_limit_hit) {
     // Only zero-payout or net-profitable options allowed
     const safeOptions = input.options.filter(
@@ -473,7 +513,7 @@ const decideSteering = async (
       allowed_option_ids: optionsToUse.map((o) => o.id),
       max_allowed_human_payout: 0n,
       target_human_win_rate: 0,
-      reason: `Daily loss cap of ${config.max_daily_loss_coins} reached (current profit: ${todayStat.house_profit})`,
+      reason: `Daily loss cap of ${config.max_daily_loss_coins} reached (current profit: ${fullTodayStat.house_profit})`,
     };
   }
 
