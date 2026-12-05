@@ -15,6 +15,14 @@
  */
 
 export const WIN_STYLES = ['frequent_small', 'balanced', 'rare_big'] as const;
+
+/**
+ * daily_margin: every business day aims to end with the company keeping a
+ * small share (target_margin_pct) of what was wagered that day, all games
+ * together. monthly_target: the older fixed monthly profit amount.
+ */
+export const PACING_MODES = ['daily_margin', 'monthly_target'] as const;
+export type PacingMode = (typeof PACING_MODES)[number];
 export type WinStyle = (typeof WIN_STYLES)[number];
 
 /**
@@ -30,6 +38,11 @@ export const WIN_STYLE_SHAPE: Record<WinStyle, number> = {
 
 export type HouseBalanceConfig = {
   enabled: boolean;
+  pacing_mode: PacingMode;
+  /** daily_margin: share of the day's wagers the company aims to keep, in percent. */
+  target_margin_pct: number;
+  /** Also apply each game's per-round payout cap (off = no fixed maximum win). */
+  use_round_cap: boolean;
   monthly_profit_target_coins: bigint;
   rtp_min_pct: number;
   rtp_max_pct: number;
@@ -44,9 +57,12 @@ export type HouseBalanceConfig = {
 
 export const DEFAULT_HOUSE_BALANCE_CONFIG: HouseBalanceConfig = {
   enabled: false,
+  pacing_mode: 'daily_margin',
+  target_margin_pct: 3,
+  use_round_cap: false,
   monthly_profit_target_coins: 1_500_000n,
   rtp_min_pct: 90,
-  rtp_max_pct: 100,
+  rtp_max_pct: 110,
   rtp_override_pct: null,
   global_daily_loss_limit_coins: 500_000n,
   month_floor_coins: -500_000n,
@@ -54,7 +70,9 @@ export const DEFAULT_HOUSE_BALANCE_CONFIG: HouseBalanceConfig = {
 };
 
 /** RTP bounds the admin may choose from, in percent. */
-export const RTP_LIMITS = { min: 80, max: 105 } as const;
+export const RTP_LIMITS = { min: 80, max: 130 } as const;
+/** Allowed daily margin, in percent. */
+export const MARGIN_LIMITS = { min: 0, max: 20 } as const;
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
@@ -131,15 +149,72 @@ export const pacedRtp = (input: PacingInput): Pacing => {
   };
 };
 
+export type DailyPacingInput = {
+  margin_pct: number;
+  /** Today's real-player totals, all games. */
+  today_wagered: bigint;
+  today_paid_out: bigint;
+  /** Usual real-player wager per day. */
+  avg_daily_wager: bigint;
+  /** Share of today's business day that has passed (0–1). */
+  day_fraction_done: number;
+  rtp_min_pct: number;
+  rtp_max_pct: number;
+};
+
+export type DailyPacing = {
+  rtp_pct: number;
+  raw_rtp_pct: number;
+  /** The day's goal before any correction (100 − margin). */
+  base_rtp_pct: number;
+  /** What today's players would have to be paid for the day to sit exactly on the margin. */
+  today_target_paid_out: bigint;
+  /** Positive: players are owed this much more today; negative: the company is behind. */
+  owed_to_players: bigint;
+  expected_remaining_wager: bigint;
+};
+
+/** Never spread a correction over less than this share of a normal day's wagers. */
+const MIN_REMAINING_SHARE = 0.1;
+
+/**
+ * The player RTP that lands today (all games) on the target margin.
+ * If players have been paid less than (100 − margin)% of today's wagers so
+ * far, the RTP rises above it until they have caught up; if they have been
+ * paid more, it falls. Only totals of all real players are used.
+ */
+export const dailyMarginRtp = (input: DailyPacingInput): DailyPacing => {
+  const lo = Math.min(input.rtp_min_pct, input.rtp_max_pct);
+  const hi = Math.max(input.rtp_min_pct, input.rtp_max_pct);
+  const margin = clamp(Number.isFinite(input.margin_pct) ? input.margin_pct : 3, MARGIN_LIMITS.min, MARGIN_LIMITS.max);
+  const base_rtp_pct = 100 - margin;
+  const today_target_paid_out = (input.today_wagered * BigInt(Math.round(base_rtp_pct * 100))) / 10_000n;
+  const owed_to_players = today_target_paid_out - input.today_paid_out;
+  const share_left = Math.max(MIN_REMAINING_SHARE, 1 - clamp(input.day_fraction_done, 0, 1));
+  const expected_remaining_wager = BigInt(Math.round(Number(input.avg_daily_wager) * share_left));
+  const raw_rtp_pct =
+    expected_remaining_wager > 0n
+      ? base_rtp_pct + (Number(owed_to_players) / Number(expected_remaining_wager)) * 100
+      : base_rtp_pct;
+  return {
+    rtp_pct: Number(clamp(raw_rtp_pct, lo, hi).toFixed(2)),
+    raw_rtp_pct: Number(raw_rtp_pct.toFixed(2)),
+    base_rtp_pct,
+    today_target_paid_out,
+    owed_to_players,
+    expected_remaining_wager,
+  };
+};
+
 /** RTP the balance system wants now: the admin override, or the paced one. */
-export const balanceRtpPct = (config: HouseBalanceConfig, pacing: Pacing | null, fallback_pct: number): number => {
+export const balanceRtpPct = (config: HouseBalanceConfig, pacing: { rtp_pct: number } | null, fallback_pct: number): number => {
   if (config.rtp_override_pct !== null && Number.isFinite(config.rtp_override_pct)) {
     return clamp(config.rtp_override_pct, RTP_LIMITS.min, RTP_LIMITS.max);
   }
   return pacing ? pacing.rtp_pct : fallback_pct;
 };
 
-/** Player RTP % as basis points, allowing the balance system's range (up to 105%). */
+/** Player RTP % as basis points, allowing the balance system's range (up to 130%). */
 export const balanceRtpBps = (pct: number): number => Math.round(clamp(pct, RTP_LIMITS.min, RTP_LIMITS.max) * 100);
 
 /**

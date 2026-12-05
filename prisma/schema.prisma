@@ -1728,9 +1728,14 @@ model GameHouseProfitConfig {
 model HouseBalanceConfig {
   id                            String   @id @default("global")
   enabled                       Boolean  @default(false)
+  /// 'daily_margin' (each day aims at target_margin_pct) or 'monthly_target'.
+  pacing_mode                   String   @default("daily_margin")
+  target_margin_pct             Float    @default(3)
+  /// Off: no fixed maximum win per round; only the loss limits apply.
+  use_round_cap                 Boolean  @default(false)
   monthly_profit_target_coins   BigInt   @default(1500000)
   rtp_min_pct                   Float    @default(90)
-  rtp_max_pct                   Float    @default(100)
+  rtp_max_pct                   Float    @default(110)
   rtp_override_pct              Float?
   global_daily_loss_limit_coins BigInt   @default(500000)
   month_floor_coins             BigInt   @default(-500000)

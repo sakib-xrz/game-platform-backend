@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { RTP_LIMITS, WIN_STYLES } from '@/modules/game-bot/house-balance';
+import { MARGIN_LIMITS, PACING_MODES, RTP_LIMITS, WIN_STYLES } from '@/modules/game-bot/house-balance';
 
 const signedCoins = z
   .union([z.bigint(), z.string().trim().regex(/^-?\d+$/, 'Must be a whole number of coins'), z.number().int()])
@@ -10,6 +10,9 @@ const rtp = z.number().finite().min(RTP_LIMITS.min).max(RTP_LIMITS.max);
 export const houseBalanceFieldsSchema = z
   .object({
     enabled: z.boolean(),
+    pacing_mode: z.enum(PACING_MODES),
+    target_margin_pct: z.number().finite().min(MARGIN_LIMITS.min).max(MARGIN_LIMITS.max),
+    use_round_cap: z.boolean(),
     monthly_profit_target_coins: coins,
     rtp_min_pct: rtp,
     rtp_max_pct: rtp,

@@ -6,6 +6,7 @@ import {
   WIN_STYLE_SHAPE,
   balanceRtpBps,
   balanceRtpPct,
+  dailyMarginRtp,
   globalLossRoom,
   monthOf,
   pacedRtp,
@@ -87,7 +88,7 @@ describe('balance pacing', () => {
     expect(balanceRtpPct({ ...DEFAULT_HOUSE_BALANCE_CONFIG, rtp_override_pct: 97 }, pacing, 95)).toBe(97);
     expect(balanceRtpPct(DEFAULT_HOUSE_BALANCE_CONFIG, pacing, 95)).toBe(pacing.rtp_pct);
     expect(balanceRtpBps(103)).toBe(10_300);
-    expect(balanceRtpBps(200)).toBe(10_500);
+    expect(balanceRtpBps(200)).toBe(13_000);
   });
 });
 
@@ -146,7 +147,7 @@ describe('win style', () => {
 describe('a simulated month', () => {
   it('lands near the target and never breaks the global limits', () => {
     const random = seeded(11);
-    const config = { ...DEFAULT_HOUSE_BALANCE_CONFIG, enabled: true };
+    const config = { ...DEFAULT_HOUSE_BALANCE_CONFIG, enabled: true, pacing_mode: 'monthly_target' as const, rtp_max_pct: 100 };
     const days = 30;
     const rounds_per_day = 600;
     // A whale and a crowd of small players, ~2.7M a day together.
@@ -209,7 +210,86 @@ describe('admin validation', () => {
   it('accepts the defaults and rejects bad bounds', () => {
     expect(houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG })).toBeTruthy();
     expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, rtp_min_pct: 99, rtp_max_pct: 95 })).toThrow();
-    expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, rtp_max_pct: 120 })).toThrow();
+    expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, rtp_max_pct: 140 })).toThrow();
+    expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, target_margin_pct: 25 })).toThrow();
+    expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, pacing_mode: "x" })).toThrow();
     expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, win_style: 'x' })).toThrow();
+  });
+});
+
+describe('daily margin pacing', () => {
+  const base = {
+    margin_pct: 3,
+    today_wagered: 0n,
+    today_paid_out: 0n,
+    avg_daily_wager: 2_700_000n,
+    day_fraction_done: 0,
+    rtp_min_pct: 90,
+    rtp_max_pct: 110,
+  };
+
+  it('starts the day at 100 − margin', () => {
+    expect(dailyMarginRtp(base).rtp_pct).toBe(97);
+  });
+
+  it('pays players more when the day has been too profitable for the company', () => {
+    // Half way through, 13.5 lakh wagered and only 70% paid back: players are owed 3.6 lakh.
+    const pacing = dailyMarginRtp({ ...base, day_fraction_done: 0.5, today_wagered: 1_350_000n, today_paid_out: 945_000n });
+    expect(pacing.owed_to_players).toBe(364_500n);
+    expect(pacing.rtp_pct).toBeGreaterThan(105);
+    expect(pacing.rtp_pct).toBeLessThanOrEqual(110);
+  });
+
+  it('pays less when players are ahead today, never below the minimum', () => {
+    const pacing = dailyMarginRtp({ ...base, day_fraction_done: 0.5, today_wagered: 1_350_000n, today_paid_out: 1_600_000n });
+    expect(pacing.owed_to_players).toBeLessThan(0n);
+    expect(pacing.rtp_pct).toBe(90);
+  });
+
+  it('does not explode near midnight', () => {
+    const pacing = dailyMarginRtp({ ...base, day_fraction_done: 0.999, today_wagered: 2_700_000n, today_paid_out: 2_600_000n });
+    expect(Number.isFinite(pacing.raw_rtp_pct)).toBe(true);
+    expect(pacing.rtp_pct).toBeLessThanOrEqual(110);
+  });
+
+  it('simulated days end close to a small company profit, never a big loss', () => {
+    const random = seeded(5);
+    const table = [
+      bet('whale', 'STEAK', 2_000), bet('whale', 'HAM', 1_000), bet('whale', 'TOMATO', 500),
+      ...Array.from({ length: 12 }, (_, i) => bet(`p${i}`, GREEDY[i % GREEDY.length]!.id, 60)),
+    ];
+    const stake = table.reduce((sum, b) => sum + b.amount, 0n);
+    const rounds = 640;
+    const results: Array<{ profit: bigint; wagered: bigint }> = [];
+    for (let day = 0; day < 20; day += 1) {
+      let wagered = 0n;
+      let paid = 0n;
+      for (let round = 0; round < rounds; round += 1) {
+        const pacing = dailyMarginRtp({ ...base, avg_daily_wager: stake * BigInt(rounds), day_fraction_done: round / rounds, today_wagered: wagered, today_paid_out: paid });
+        const room = globalLossRoom({ global_daily_loss_limit: 500_000n, today_profit: wagered - paid, month_profit: 10_000_000n, month_floor: 0n, pending: 0n });
+        const pick = pickFairWinner({
+          options: GREEDY,
+          bets: table,
+          target_rtp_bps: balanceRtpBps(pacing.rtp_pct),
+          today: { wagered: 0n, paid_out: 0n },
+          limits: { budget_room: null, daily_room: room, round_cap: 0n },
+          random,
+        });
+        wagered += stake;
+        paid += pick.payout;
+      }
+      results.push({ profit: wagered - paid, wagered });
+    }
+    const total_profit = results.reduce((sum, r) => sum + r.profit, 0n);
+    const total_wagered = results.reduce((sum, r) => sum + r.wagered, 0n);
+    const margin = Number(total_profit) / Number(total_wagered);
+    // About 3% kept over 20 days (wins stay random day to day).
+    expect(margin).toBeGreaterThan(0);
+    expect(margin).toBeLessThan(0.08);
+    // No day loses more than the global limit.
+    for (const r of results) expect(r.profit).toBeGreaterThanOrEqual(-500_000n);
+    // And it is not the old picture: most days are close to the margin, not hugely profitable.
+    const big_profit_days = results.filter((r) => Number(r.profit) / Number(r.wagered) > 0.15).length;
+    expect(big_profit_days).toBeLessThanOrEqual(3);
   });
 });

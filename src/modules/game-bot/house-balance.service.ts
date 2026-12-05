@@ -7,13 +7,17 @@ import { dateRangeEndingAt, shiftDateString } from '@/utils/business-date';
 import { ALL_GAMES_CODE, getTodayDateString } from './profit-steering.service';
 import {
   DEFAULT_HOUSE_BALANCE_CONFIG,
+  PACING_MODES,
   WIN_STYLES,
+  dailyMarginRtp,
   globalLossRoom,
   monthOf,
   pacedRtp,
   remainingMonthDays,
+  type DailyPacing,
   type HouseBalanceConfig,
   type Pacing,
+  type PacingMode,
   type WinStyle,
 } from './house-balance';
 
@@ -22,13 +26,16 @@ export const HOUSE_BALANCE_ID = 'global';
 /** Config is re-read at most this often by a worker. */
 const CONFIG_TTL_MS = 10_000;
 /** The paced RTP is recomputed at most this often (it moves slowly). */
-const PACING_TTL_MS = 2 * 60_000;
+const PACING_TTL_MS = 60_000;
 /** Another game's drawn round counts against the global room for this long. */
 const INFLIGHT_TTL_MS = 120_000;
 const INFLIGHT_KEY = 'house:balance:inflight';
 
 type Row = {
   enabled: boolean;
+  pacing_mode: string;
+  target_margin_pct: number;
+  use_round_cap: boolean;
   monthly_profit_target_coins: bigint;
   rtp_min_pct: number;
   rtp_max_pct: number;
@@ -42,6 +49,9 @@ export const rowToBalanceConfig = (row: Row | null): HouseBalanceConfig =>
   row
     ? {
         enabled: row.enabled,
+        pacing_mode: (PACING_MODES as readonly string[]).includes(row.pacing_mode) ? (row.pacing_mode as PacingMode) : 'daily_margin',
+        target_margin_pct: row.target_margin_pct,
+        use_round_cap: row.use_round_cap,
         monthly_profit_target_coins: row.monthly_profit_target_coins,
         rtp_min_pct: row.rtp_min_pct,
         rtp_max_pct: row.rtp_max_pct,
@@ -104,6 +114,9 @@ export type MonthFigures = {
   month_paid_out: bigint;
   month_profit: bigint;
   today_profit: bigint;
+  today_wagered: bigint;
+  today_paid_out: bigint;
+  day_fraction_done: number;
   /** Average real-player wager per day over the last 30 finished days that had play. */
   avg_daily_wager: bigint;
 };
@@ -115,12 +128,13 @@ export const loadMonthFigures = async (now = new Date()): Promise<MonthFigures> 
   const fraction = businessDayFractionDone(now);
   const history = dateRangeEndingAt(shiftDateString(business_date, -1), 30);
   const rows = await prisma.$queryRaw<
-    Array<{ month_wagered: string; month_paid_out: string; today_profit: string; history_wagered: string; history_days: number }>
+    Array<{ month_wagered: string; month_paid_out: string; today_wagered: string; today_paid_out: string; history_wagered: string; history_days: number }>
   >(Prisma.sql`
     SELECT
       COALESCE(SUM(total_wagered) FILTER (WHERE stat_date >= ${month_start} AND stat_date <= ${business_date}), 0)::text AS month_wagered,
       COALESCE(SUM(total_paid_out) FILTER (WHERE stat_date >= ${month_start} AND stat_date <= ${business_date}), 0)::text AS month_paid_out,
-      COALESCE(SUM(total_wagered - total_paid_out) FILTER (WHERE stat_date = ${business_date}), 0)::text AS today_profit,
+      COALESCE(SUM(total_wagered) FILTER (WHERE stat_date = ${business_date}), 0)::text AS today_wagered,
+      COALESCE(SUM(total_paid_out) FILTER (WHERE stat_date = ${business_date}), 0)::text AS today_paid_out,
       COALESCE(SUM(total_wagered) FILTER (WHERE stat_date IN (${Prisma.join(history)})), 0)::text AS history_wagered,
       (COUNT(DISTINCT stat_date) FILTER (WHERE stat_date IN (${Prisma.join(history)}) AND total_wagered > 0))::int AS history_days
     FROM daily_game_house_stats
@@ -141,7 +155,10 @@ export const loadMonthFigures = async (now = new Date()): Promise<MonthFigures> 
     month_wagered,
     month_paid_out,
     month_profit: month_wagered - month_paid_out,
-    today_profit: BigInt(row.today_profit),
+    today_profit: BigInt(row.today_wagered) - BigInt(row.today_paid_out),
+    today_wagered: BigInt(row.today_wagered),
+    today_paid_out: BigInt(row.today_paid_out),
+    day_fraction_done: fraction,
     avg_daily_wager: history_days > 0 ? BigInt(row.history_wagered) / BigInt(history_days) : 0n,
   };
 };
@@ -159,18 +176,39 @@ export const pacingFor = (balance: HouseBalanceConfig, month: MonthFigures): Pac
     rtp_max_pct: balance.rtp_max_pct,
   });
 
-let pacing_cache: { at: number; key: string; value: Pacing } | null = null;
+export const dailyPacingFor = (balance: HouseBalanceConfig, month: MonthFigures): DailyPacing =>
+  dailyMarginRtp({
+    margin_pct: balance.target_margin_pct,
+    today_wagered: month.today_wagered,
+    today_paid_out: month.today_paid_out,
+    avg_daily_wager: month.avg_daily_wager,
+    day_fraction_done: month.day_fraction_done,
+    rtp_min_pct: balance.rtp_min_pct,
+    rtp_max_pct: balance.rtp_max_pct,
+  });
 
-/** The paced RTP, recomputed every couple of minutes. */
-export const loadPacing = async (balance: HouseBalanceConfig): Promise<Pacing> => {
+export type AnyPacing = { mode: 'monthly_target'; pacing: Pacing } | { mode: 'daily_margin'; pacing: DailyPacing };
+
+/** Paced RTP for the current mode. */
+export const pacingForMode = (balance: HouseBalanceConfig, month: MonthFigures): AnyPacing =>
+  balance.pacing_mode === 'monthly_target'
+    ? { mode: 'monthly_target', pacing: pacingFor(balance, month) }
+    : { mode: 'daily_margin', pacing: dailyPacingFor(balance, month) };
+
+let pacing_cache: { at: number; key: string; value: AnyPacing } | null = null;
+
+/** The paced RTP, recomputed at most once a minute. */
+export const loadPacing = async (balance: HouseBalanceConfig): Promise<AnyPacing> => {
   const key = [
     getTodayDateString(),
+    balance.pacing_mode,
+    balance.target_margin_pct,
     balance.monthly_profit_target_coins,
     balance.rtp_min_pct,
     balance.rtp_max_pct,
   ].join('|');
   if (pacing_cache && pacing_cache.key === key && Date.now() - pacing_cache.at < PACING_TTL_MS) return pacing_cache.value;
-  const value = pacingFor(balance, await loadMonthFigures());
+  const value = pacingForMode(balance, await loadMonthFigures());
   pacing_cache = { at: Date.now(), key, value };
   return value;
 };

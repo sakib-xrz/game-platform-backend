@@ -132,11 +132,12 @@ const selectFairRoundWinner = async (
   ]);
   const today = withoutPlanRounds(today_full, today_plan);
   const big_wins = BIG_WINS_MULTIPLIER[config.big_wins_mode] ?? BIG_WINS_MULTIPLIER.balanced;
-  const round_cap = (roundPayoutCap(config) * big_wins.numerator) / big_wins.denominator;
+  // The balance system has no fixed maximum win unless the admin turns the round cap on.
+  const round_cap = balance && !balance.use_round_cap ? 0n : (roundPayoutCap(config) * big_wins.numerator) / big_wins.denominator;
   const daily_room = global_room !== null && global_room < game_room ? global_room : game_room;
   const limits = { budget_room: null, daily_room, round_cap };
   const target_rtp_bps = balance
-    ? balanceRtpBps(balanceRtpPct(balance, pacing, config.target_player_rtp_pct))
+    ? balanceRtpBps(balanceRtpPct(balance, pacing?.pacing ?? null, config.target_player_rtp_pct))
     : rtpPctToBps(config.target_player_rtp_pct);
 
   // An admin win target still comes first, but only inside the money limits.
@@ -154,7 +155,11 @@ const selectFairRoundWinner = async (
     options: input.options,
     bets: input.bets,
     target_rtp_bps,
-    today: { wagered: today.total_wagered, paid_out: today.total_paid_out },
+    // Daily margin pacing already corrects for today across all games, so the
+    // per-game correction is switched off there (zero totals = no correction).
+    today: balance && balance.pacing_mode === 'daily_margin' && balance.rtp_override_pct === null
+      ? { wagered: 0n, paid_out: 0n }
+      : { wagered: today.total_wagered, paid_out: today.total_paid_out },
     limits,
     shape: balance ? WIN_STYLE_SHAPE[balance.win_style] : 0,
   });
@@ -167,7 +172,7 @@ const selectFairRoundWinner = async (
   const source = balance
     ? balance.rtp_override_pct !== null
       ? `balance system, manual RTP ${(target_rtp_bps / 100).toFixed(1)}%`
-      : `balance system, paced RTP ${(target_rtp_bps / 100).toFixed(1)}%, style ${balance.win_style}, loss room ${daily_room}`
+      : `balance system (${balance.pacing_mode === 'daily_margin' ? `daily margin ${balance.target_margin_pct}%` : 'monthly target'}), paced RTP ${(target_rtp_bps / 100).toFixed(1)}%, style ${balance.win_style}, loss room ${daily_room}, round cap ${round_cap > 0n ? round_cap : 'off'}`
     : `player RTP target ${(target_rtp_bps / 100).toFixed(1)}%`;
   void recordSteeringDecision(input.game_code, {
     mode: balance ? 'BALANCE_RTP' : 'FAIR_RTP',

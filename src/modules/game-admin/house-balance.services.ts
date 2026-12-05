@@ -15,6 +15,7 @@ import {
 import {
   HOUSE_BALANCE_ID,
   clearHouseBalanceCache,
+  dailyPacingFor,
   loadMonthFigures,
   pacingFor,
   rowToBalanceConfig,
@@ -35,6 +36,9 @@ const AUDIT_ENTITY = 'house_balance_config';
 
 const toJson = (config: HouseBalanceConfig): Prisma.InputJsonObject => ({
   enabled: config.enabled,
+  pacing_mode: config.pacing_mode,
+  target_margin_pct: config.target_margin_pct,
+  use_round_cap: config.use_round_cap,
   monthly_profit_target_coins: config.monthly_profit_target_coins.toString(),
   rtp_min_pct: config.rtp_min_pct,
   rtp_max_pct: config.rtp_max_pct,
@@ -115,7 +119,7 @@ const gameLimits = () =>
   );
 
 type PlayerRow = { players: number; ahead: number };
-type NewRow = { stat_date: string; new_players: number; returning_players: number };
+type NewRow = { stat_date: string; new_players: number; returning_players: number; players: number; ahead: number };
 
 /** Real-player figures: how many are ahead, and new vs returning per day. */
 const playerFigures = async (business_date: string) => {
@@ -143,13 +147,17 @@ const playerFigures = async (business_date: string) => {
         WHERE game_code <> ${ALL_GAMES_CODE} AND user_id NOT IN (SELECT id FROM game_bots)
         GROUP BY user_id
       ), days AS (
-        SELECT DISTINCT d.user_id, d.stat_date FROM daily_player_game_stats d
+        SELECT d.user_id, d.stat_date, SUM(d.total_wagered) AS wagered, SUM(d.total_paid_out) AS paid
+        FROM daily_player_game_stats d
         WHERE d.stat_date IN (${Prisma.join(chart_dates)}) AND d.game_code <> ${ALL_GAMES_CODE}
           AND d.user_id NOT IN (SELECT id FROM game_bots)
+        GROUP BY d.user_id, d.stat_date
       )
       SELECT days.stat_date,
         (COUNT(*) FILTER (WHERE firsts.first_date = days.stat_date))::int AS new_players,
-        (COUNT(*) FILTER (WHERE firsts.first_date < days.stat_date))::int AS returning_players
+        (COUNT(*) FILTER (WHERE firsts.first_date < days.stat_date))::int AS returning_players,
+        COUNT(*)::int AS players,
+        (COUNT(*) FILTER (WHERE days.paid > days.wagered))::int AS ahead
       FROM days JOIN firsts ON firsts.user_id = days.user_id
       GROUP BY days.stat_date`),
   ]);
@@ -157,10 +165,13 @@ const playerFigures = async (business_date: string) => {
   return {
     last_7_days: { players: ahead_7[0]?.players ?? 0, ahead: ahead_7[0]?.ahead ?? 0 },
     last_30_days: { players: ahead_30[0]?.players ?? 0, ahead: ahead_30[0]?.ahead ?? 0 },
+    today: { players: by_date.get(business_date)?.players ?? 0, ahead: by_date.get(business_date)?.ahead ?? 0 },
     daily: chart_dates.map((date) => ({
       date,
       new_players: by_date.get(date)?.new_players ?? 0,
       returning_players: by_date.get(date)?.returning_players ?? 0,
+      players: by_date.get(date)?.players ?? 0,
+      ahead: by_date.get(date)?.ahead ?? 0,
     })),
   };
 };
@@ -196,6 +207,8 @@ const dashboard = async () => {
   const [{ config, updated_at }, month] = await Promise.all([getBalanceConfig(), loadMonthFigures()]);
   const default_config = await loadGameHouseProfitConfig('default');
   const pacing = pacingFor(config, month);
+  const daily = dailyPacingFor(config, month);
+  const paced_pct = config.pacing_mode === 'daily_margin' ? daily.rtp_pct : pacing.rtp_pct;
   const [games, players, chart, pending_rows] = await Promise.all([
     gameLimits(),
     playerFigures(month.business_date),
@@ -240,7 +253,21 @@ const dashboard = async () => {
     pacing: {
       ...pacing,
       /** What rounds use right now (override, paced, or the fair-mode RTP when the system is off). */
-      rtp_in_use_pct: config.enabled ? balanceRtpPct(config, pacing, default_config.target_player_rtp_pct) : default_config.target_player_rtp_pct,
+      rtp_in_use_pct: config.enabled ? balanceRtpPct(config, { rtp_pct: paced_pct }, default_config.target_player_rtp_pct) : default_config.target_player_rtp_pct,
+      /** What the current mode would use if the system were on. */
+      mode_rtp_pct: paced_pct,
+    },
+    today: {
+      wagered: month.today_wagered,
+      paid_out: month.today_paid_out,
+      profit: month.today_profit,
+      actual_rtp_pct: month.today_wagered > 0n ? Number(((Number(month.today_paid_out) / Number(month.today_wagered)) * 100).toFixed(2)) : null,
+      day_fraction_done: Number(month.day_fraction_done.toFixed(3)),
+      paced_rtp_pct: daily.rtp_pct,
+      raw_rtp_pct: daily.raw_rtp_pct,
+      base_rtp_pct: daily.base_rtp_pct,
+      target_paid_out: daily.today_target_paid_out,
+      owed_to_players: daily.owed_to_players,
     },
     limits: {
       global_loss_room: loss_room,
