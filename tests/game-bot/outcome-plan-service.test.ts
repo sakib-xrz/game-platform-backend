@@ -15,6 +15,11 @@ import { DEFAULT_HOUSE_PROFIT_CONFIG } from '@/modules/game-bot/profit-steering.
 import { selectRoundWinner } from '@/modules/game-bot/select-round-winner';
 
 vi.mock('@/modules/game-bot/steering-telemetry', () => ({ recordSteeringDecision: vi.fn(async () => undefined) }));
+// The balance system is off in these tests (its own tests are in house-balance.test.ts).
+vi.mock('@/modules/game-bot/house-balance.service', async (original) => ({
+  ...(await original<typeof import('@/modules/game-bot/house-balance.service')>()),
+  loadHouseBalanceConfig: vi.fn(async () => (await import('@/modules/game-bot/house-balance')).DEFAULT_HOUSE_BALANCE_CONFIG),
+}));
 
 const sqlOf = (query: any): string => query.sql ?? (query.strings ?? []).join('?');
 const NOW = new Date('2026-12-02T00:00:00Z');

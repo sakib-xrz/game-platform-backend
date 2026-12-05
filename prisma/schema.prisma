@@ -1721,6 +1721,27 @@ model GameHouseProfitConfig {
   @@map("game_house_profit_configs")
 }
 
+/// Balance system: one row ('global'). When enabled, fair-mode rounds use the
+/// RTP that lands the month on monthly_profit_target_coins (or
+/// rtp_override_pct), and may never take the company past the global daily
+/// loss limit or below the month floor. All games together, no per-player rules.
+model HouseBalanceConfig {
+  id                            String   @id @default("global")
+  enabled                       Boolean  @default(false)
+  monthly_profit_target_coins   BigInt   @default(1500000)
+  rtp_min_pct                   Float    @default(90)
+  rtp_max_pct                   Float    @default(100)
+  rtp_override_pct              Float?
+  global_daily_loss_limit_coins BigInt   @default(500000)
+  month_floor_coins             BigInt   @default(-500000)
+  win_style                     String   @default("balanced")
+  updated_by                    String?
+  created_at                    DateTime @default(now())
+  updated_at                    DateTime @updatedAt
+
+  @@map("house_balance_config")
+}
+
 /// One row per real player, per game, per business day. Source of truth for
 /// unique daily players and rolling give-back windows.
 model DailyPlayerGameStat {

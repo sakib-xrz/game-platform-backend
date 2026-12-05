@@ -47,13 +47,15 @@ export const pickFairWinner = (input: {
   /** Today's figures for this game, outside profit/loss plans. */
   today: { wagered: bigint; paid_out: bigint };
   limits: PlanLimits;
+  /** Win style tilt (see `tiltedChances`); 0 = none. */
+  shape?: number;
   random?: Random;
 }): FairPick => {
   const { stake, payouts } = humanPayouts(input.options, input.bets);
   if (stake <= 0n) throw new Error('pickFairWinner needs at least one real-player bet');
   const { allowed, limited } = applyLimits(payouts, stake, input.limits);
   const target_rtp = correctedRtp(input.target_rtp_bps, input.today, stake, FAIR_MAX_CORRECTION);
-  const { chances } = tiltedChances(allowed, stake, target_rtp);
+  const { chances } = tiltedChances(allowed, stake, target_rtp, input.shape ?? 0);
   const { item, entropy_digest } = drawOption(allowed, chances, input.random ?? secureRandomBigIntBelow);
   return {
     option_id: item.option.id,

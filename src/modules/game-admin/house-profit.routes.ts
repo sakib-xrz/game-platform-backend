@@ -3,6 +3,8 @@ import { requireAdminPermission } from '@/middlewares/admin-permission';
 import { requireAdminIdempotency } from '@/middlewares/admin-idempotency';
 import validateRequest from '@/middlewares/validate-request';
 import HouseOutcomePlanRoutes from './house-outcome-plan.routes';
+import HouseBalanceController from './house-balance.controller';
+import { houseBalanceUpdateSchema } from './house-balance.validation';
 import HouseProfitAdminController from './house-profit.controller';
 import {
   houseProfitApplySchema,
@@ -16,6 +18,15 @@ import {
 export const HouseProfitAdminRoutes = express.Router();
 
 HouseProfitAdminRoutes.use('/plans', HouseOutcomePlanRoutes);
+HouseProfitAdminRoutes.get('/balance', requireAdminPermission('game.read'), HouseBalanceController.getDashboard);
+HouseProfitAdminRoutes.get('/balance/history', requireAdminPermission('game.read'), HouseBalanceController.getHistory);
+HouseProfitAdminRoutes.put(
+  '/balance',
+  requireAdminPermission('house_profit.manage'),
+  requireAdminIdempotency('game.house_balance.update'),
+  validateRequest(houseBalanceUpdateSchema),
+  HouseBalanceController.update,
+);
 HouseProfitAdminRoutes.get('/overview', requireAdminPermission('game.read'), validateRequest(houseProfitOverviewSchema), HouseProfitAdminController.getOverview);
 HouseProfitAdminRoutes.get('/live', requireAdminPermission('game.read'), HouseProfitAdminController.getLive);
 

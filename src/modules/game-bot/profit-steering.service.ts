@@ -398,7 +398,8 @@ export type SteeringDecision = {
     | 'TARGET_60_40_ENFORCED'
     | 'NATURAL_BALANCED'
     | 'OUTCOME_PLAN'
-    | 'FAIR_RTP';
+    | 'FAIR_RTP'
+    | 'BALANCE_RTP';
   allowed_option_ids: string[];
   /** 0 means "no extra cap from the profit engine". */
   max_allowed_human_payout: bigint;

@@ -114,17 +114,30 @@ export const correctedRtp = (
   return Math.max(0, target + correction);
 };
 
-/** Chance of each option so that the average payout ÷ stake equals `rtp`. */
+/**
+ * Chance of each option so that the average payout ÷ stake equals `rtp`.
+ *
+ * `shape` changes how spread out the payouts are at that same average:
+ * positive favours rounds that pay close to `rtp` (frequent small wins),
+ * negative favours the extremes (rarer, bigger wins). It is a quadratic
+ * tilt scaled to the spread of these options, so its effect is bounded by
+ * a factor of e^|shape| on any option's weight. 0 = the plain tilt.
+ */
 export const tiltedChances = (
   items: OptionPayout[],
   stake: bigint,
   rtp: number,
+  shape = 0,
 ): { chances: number[]; reachable: boolean } => {
   if (!items.length || stake <= 0n) throw new Error('Nothing to choose from');
   const ratios = items.map((item) => Number((item.payout * RATIO_SCALE) / stake) / Number(RATIO_SCALE));
-  const log_weights = items.map((item) => Math.log(Number(item.option.probability_weight > 0n ? item.option.probability_weight : 1n)));
   const min = Math.min(...ratios);
   const max = Math.max(...ratios);
+  const span = Math.max(max - min, 1);
+  const log_weights = items.map((item, i) => {
+    const base = Math.log(Number(item.option.probability_weight > 0n ? item.option.probability_weight : 1n));
+    return shape ? base - (shape * (ratios[i]! - rtp) ** 2) / span ** 2 : base;
+  });
 
   const chancesFor = (lambda: number, include: (ratio: number) => boolean = () => true): number[] => {
     const logs = ratios.map((ratio, i) => (include(ratio) ? log_weights[i]! + lambda * ratio : Number.NEGATIVE_INFINITY));

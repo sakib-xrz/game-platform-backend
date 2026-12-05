@@ -85,7 +85,7 @@ export type Reminder = {
 type PayoutRow = { config_version_id: string; payout_numerator: bigint; payout_denominator: bigint; max_round_bet: bigint };
 
 /** Payouts of the published config, and of the config the current round uses. */
-const loadLivePayouts = (game_code: GameCode): Promise<PayoutRow[]> => {
+export const loadLivePayouts = (game_code: GameCode): Promise<PayoutRow[]> => {
   const prefix = game_code.replaceAll('-', '_');
   const table = (suffix: string) => Prisma.raw(`${prefix}_${suffix}`);
   const payout = game_code === 'teen-patti'

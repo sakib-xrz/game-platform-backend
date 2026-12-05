@@ -32,6 +32,8 @@ import {
 } from '@/modules/game-bot/profit-steering.service';
 import { loadPlanStatsForDates } from './outcome-plan.service';
 import { pickFairWinner, rtpPctToBps } from './fair-outcome';
+import { WIN_STYLE_SHAPE, balanceRtpBps, balanceRtpPct, type HouseBalanceConfig } from './house-balance';
+import { loadGlobalLossRoom, loadHouseBalanceConfig, loadPacing, recordInflightLoss } from './house-balance.service';
 
 type SelectInput = {
   options: BiasedOption[];
@@ -115,20 +117,27 @@ const selectPlanWinner = async (
 const selectFairRoundWinner = async (
   config: HouseProfitConfigData,
   input: SelectInput & { game_code: string },
+  balance: HouseBalanceConfig | null = null,
 ): Promise<RoundWinner> => {
   const stat_date = getTodayDateString();
   const human_user_ids = [...new Set(input.bets.filter((bet) => !bet.is_bot).map((bet) => bet.user_id))];
-  const [daily_room, today_full, today_plan, win_targets] = await Promise.all([
+  const [game_room, today_full, today_plan, win_targets, global_room, pacing] = await Promise.all([
     loadDailyRoom(input.game_code, stat_date, config.max_daily_loss_coins),
     getDailyHouseStat(input.game_code, stat_date),
     loadPlanStatsForDates(input.game_code, [stat_date]),
-    loadActiveWinTargets(human_user_ids, input.game_code),
+    // The balance system has no per-player rules: admin win targets are ignored.
+    balance ? Promise.resolve([]) : loadActiveWinTargets(human_user_ids, input.game_code),
+    balance ? loadGlobalLossRoom(balance, input.game_code) : Promise.resolve(null),
+    balance && balance.rtp_override_pct === null ? loadPacing(balance) : Promise.resolve(null),
   ]);
   const today = withoutPlanRounds(today_full, today_plan);
   const big_wins = BIG_WINS_MULTIPLIER[config.big_wins_mode] ?? BIG_WINS_MULTIPLIER.balanced;
   const round_cap = (roundPayoutCap(config) * big_wins.numerator) / big_wins.denominator;
+  const daily_room = global_room !== null && global_room < game_room ? global_room : game_room;
   const limits = { budget_room: null, daily_room, round_cap };
-  const target_rtp_bps = rtpPctToBps(config.target_player_rtp_pct);
+  const target_rtp_bps = balance
+    ? balanceRtpBps(balanceRtpPct(balance, pacing, config.target_player_rtp_pct))
+    : rtpPctToBps(config.target_player_rtp_pct);
 
   // An admin win target still comes first, but only inside the money limits.
   if (win_targets.length) {
@@ -147,15 +156,26 @@ const selectFairRoundWinner = async (
     target_rtp_bps,
     today: { wagered: today.total_wagered, paid_out: today.total_paid_out },
     limits,
+    shape: balance ? WIN_STYLE_SHAPE[balance.win_style] : 0,
   });
 
+  if (balance) {
+    const stake = input.bets.reduce((sum, bet) => (bet.is_bot ? sum : sum + bet.amount), 0n);
+    await recordInflightLoss(input.game_code, pick.payout - stake);
+  }
+
+  const source = balance
+    ? balance.rtp_override_pct !== null
+      ? `balance system, manual RTP ${(target_rtp_bps / 100).toFixed(1)}%`
+      : `balance system, paced RTP ${(target_rtp_bps / 100).toFixed(1)}%, style ${balance.win_style}, loss room ${daily_room}`
+    : `player RTP target ${(target_rtp_bps / 100).toFixed(1)}%`;
   void recordSteeringDecision(input.game_code, {
-    mode: 'FAIR_RTP',
+    mode: balance ? 'BALANCE_RTP' : 'FAIR_RTP',
     allowed_option_ids: [],
     max_allowed_human_payout: round_cap,
     target_human_win_rate: 0,
     big_wins_mode: config.big_wins_mode,
-    reason: `Fair odds, player RTP target ${(target_rtp_bps / 100).toFixed(1)}% (this round ${(pick.target_rtp * 100).toFixed(1)}%; limited by money limits: ${pick.limited ? 'yes' : 'no'})`,
+    reason: `Fair odds, ${source} (this round ${(pick.target_rtp * 100).toFixed(1)}%; limited by money limits: ${pick.limited ? 'yes' : 'no'})`,
   });
 
   return { option_id: pick.option_id, algorithm_suffix: pick.algorithm_suffix, entropy_digest: pick.entropy_digest };
@@ -165,6 +185,14 @@ export const selectRoundWinner = async (
   input: SelectInput,
 ): Promise<RoundWinner> => {
   if (input.game_code && input.bets.some((bet) => !bet.is_bot && bet.amount > 0n)) {
+    // Balance system on: every game uses fair odds at the paced RTP; plans,
+    // win targets and the steered engine are all bypassed.
+    const balance = await loadHouseBalanceConfig();
+    if (balance.enabled) {
+      const config = await loadGameHouseProfitConfig(input.game_code);
+      return selectFairRoundWinner(config, { ...input, game_code: input.game_code }, balance);
+    }
+
     const plan = await loadPlanForRound(input.game_code, input.round_started_at ?? null);
     if (plan) return selectPlanWinner(plan, { ...input, game_code: input.game_code });
 

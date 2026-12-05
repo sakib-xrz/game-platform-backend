@@ -1,0 +1,41 @@
+import { z } from 'zod';
+import { RTP_LIMITS, WIN_STYLES } from '@/modules/game-bot/house-balance';
+
+const signedCoins = z
+  .union([z.bigint(), z.string().trim().regex(/^-?\d+$/, 'Must be a whole number of coins'), z.number().int()])
+  .transform((value) => BigInt(value));
+const coins = signedCoins.refine((value) => value >= 0n, { message: 'Must not be negative' });
+const rtp = z.number().finite().min(RTP_LIMITS.min).max(RTP_LIMITS.max);
+
+export const houseBalanceFieldsSchema = z
+  .object({
+    enabled: z.boolean(),
+    monthly_profit_target_coins: coins,
+    rtp_min_pct: rtp,
+    rtp_max_pct: rtp,
+    rtp_override_pct: rtp.nullable(),
+    global_daily_loss_limit_coins: coins,
+    month_floor_coins: signedCoins,
+    win_style: z.enum(WIN_STYLES),
+  })
+  .strict();
+
+export const houseBalanceConfigSchema = houseBalanceFieldsSchema.superRefine((value, ctx) => {
+  if (value.rtp_min_pct > value.rtp_max_pct) {
+    ctx.addIssue({ code: 'custom', path: ['rtp_min_pct'], message: 'Minimum RTP must not be above the maximum' });
+  }
+});
+
+export type HouseBalanceInput = z.infer<typeof houseBalanceFieldsSchema>;
+
+export const houseBalanceUpdateSchema = z.object({
+  body: z
+    .object({
+      config: houseBalanceFieldsSchema.partial(),
+      reason: z.string().trim().min(3).max(500),
+    })
+    .strict()
+    .refine((value) => Object.keys(value.config).length > 0, { path: ['config'], message: 'Provide at least one setting to change' }),
+});
+
+export type HouseBalanceUpdateBody = z.infer<typeof houseBalanceUpdateSchema>['body'];
