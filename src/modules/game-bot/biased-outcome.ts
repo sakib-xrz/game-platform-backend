@@ -29,7 +29,7 @@ export type PickBiasedWinnerInput = {
 
 export type PickBiasedWinnerResult = {
   option_id: string;
-  algorithm_suffix: 'biased-v4' | 'biased-v3' | 'natural-v1';
+  algorithm_suffix: 'biased-v4' | 'biased-v3' | 'natural-v1' | 'fair-v1';
   entropy_digest: string;
 };
 

@@ -10,6 +10,10 @@ import { loadPlanStatsForDates, recordPlanSettlement } from './outcome-plan.serv
 
 export type BigWinsMode = 'careful' | 'balanced' | 'open';
 
+/** 'fair': the game's own odds, tilted to the player RTP, inside the daily loss limit. */
+export type OutcomeMode = 'fair' | 'steered';
+export const OUTCOME_MODES = ['fair', 'steered'] as const;
+
 export type HouseProfitConfigData = {
   id: string;
   game_code: string;
@@ -34,6 +38,8 @@ export type HouseProfitConfigData = {
   rtp_ceiling_pct: number; // default 60
   /** Give-back mode RTP never goes above this. */
   give_back_rtp_ceiling_pct: number; // default 80
+  /** Which engine decides rounds that no profit/loss plan covers. */
+  outcome_mode: OutcomeMode; // default 'steered'
 };
 
 export const DEFAULT_HOUSE_PROFIT_CONFIG: HouseProfitConfigData = {
@@ -54,6 +60,7 @@ export const DEFAULT_HOUSE_PROFIT_CONFIG: HouseProfitConfigData = {
   rtp_floor_pct: 20,
   rtp_ceiling_pct: 60,
   give_back_rtp_ceiling_pct: 80,
+  outcome_mode: 'steered',
 };
 
 /**
@@ -111,6 +118,7 @@ export const loadGameHouseProfitConfig = async (
     rtp_floor_pct: config.rtp_floor_pct,
     rtp_ceiling_pct: config.rtp_ceiling_pct,
     give_back_rtp_ceiling_pct: config.give_back_rtp_ceiling_pct,
+    outcome_mode: config.outcome_mode === 'fair' ? 'fair' : 'steered',
   };
 };
 
@@ -389,7 +397,8 @@ export type SteeringDecision = {
     | 'GIVE_BACK_BOOST'
     | 'TARGET_60_40_ENFORCED'
     | 'NATURAL_BALANCED'
-    | 'OUTCOME_PLAN';
+    | 'OUTCOME_PLAN'
+    | 'FAIR_RTP';
   allowed_option_ids: string[];
   /** 0 means "no extra cap from the profit engine". */
   max_allowed_human_payout: bigint;

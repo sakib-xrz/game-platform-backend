@@ -52,6 +52,7 @@ const EDITABLE_KEYS: EditableKey[] = [
   'rtp_floor_pct',
   'rtp_ceiling_pct',
   'give_back_rtp_ceiling_pct',
+  'outcome_mode',
 ];
 
 const pickEditable = (config: HouseProfitConfigData | HouseProfitConfigInput): HouseProfitConfigInput =>
@@ -65,6 +66,9 @@ const toJsonConfig = (config: HouseProfitConfigInput): Prisma.InputJsonObject =>
       return [key, typeof value === 'bigint' ? value.toString() : value];
     }),
   ) as Prisma.InputJsonObject;
+
+/** Approvals and history saved before fair mode existed have no outcome_mode: they were steered. */
+const withLegacyMode = (config: object | null): object => ({ outcome_mode: 'steered', ...(config ?? {}) });
 
 const rowToConfig = (row: Record<string, unknown>): HouseProfitConfigInput =>
   pickEditable(row as unknown as HouseProfitConfigData);
@@ -205,7 +209,7 @@ const writeHouseProfitChange = async (
     if (row) await tx.gameHouseProfitConfig.delete({ where: { game_code: payload.game_code } });
     new_values = { reset_to_default: true };
   } else {
-    const next = houseProfitConfigSchema.parse(payload.config);
+    const next = houseProfitConfigSchema.parse(withLegacyMode(payload.config));
     await tx.gameHouseProfitConfig.upsert({
       where: { game_code: payload.game_code },
       create: { game_code: payload.game_code, ...next },
@@ -291,7 +295,7 @@ const requestRestore = async (
   const { inherited: _ignored, ...config } = old_values;
   return submitForApproval(
     game_code,
-    { config: houseProfitConfigSchema.parse(config), reason: body.reason, restored_from_audit_id: entry.id },
+    { config: houseProfitConfigSchema.parse(withLegacyMode(config)), reason: body.reason, restored_from_audit_id: entry.id },
     context,
   );
 };

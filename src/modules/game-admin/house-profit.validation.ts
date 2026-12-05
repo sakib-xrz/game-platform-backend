@@ -45,6 +45,7 @@ export const houseProfitFieldsSchema = z
     rtp_floor_pct: pct(),
     rtp_ceiling_pct: pct(),
     give_back_rtp_ceiling_pct: pct(),
+    outcome_mode: z.enum(['fair', 'steered']),
   })
   .strict();
 
@@ -57,6 +58,15 @@ export const houseProfitConfigSchema = houseProfitFieldsSchema.superRefine((valu
       message: 'target_house_profit_pct + target_player_rtp_pct must equal 100',
     });
   }
+  if (value.outcome_mode === 'fair' && (value.target_player_rtp_pct < 50 || value.target_player_rtp_pct > 100)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['target_player_rtp_pct'],
+      message: 'In fair mode target_player_rtp_pct must be between 50 and 100',
+    });
+  }
+  // The rules below only tune the steered engine; fair mode ignores them.
+  if (value.outcome_mode === 'fair') return;
   if (value.rtp_floor_pct > value.rtp_ceiling_pct) {
     ctx.addIssue({
       code: 'custom',

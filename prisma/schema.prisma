@@ -1711,6 +1711,10 @@ model GameHouseProfitConfig {
   rtp_floor_pct                      Float       @default(20.0)
   rtp_ceiling_pct                    Float       @default(60.0)
   give_back_rtp_ceiling_pct          Float       @default(80.0)
+  /// 'fair': every round follows the game's own odds, gently tilted to
+  /// target_player_rtp_pct, inside max_daily_loss_coins. 'steered': the old
+  /// per-player profit engine (every other setting in this table).
+  outcome_mode                       String      @default("steered")
   created_at                         DateTime    @default(now())
   updated_at                         DateTime    @updatedAt
 

@@ -104,12 +104,13 @@ export const correctedRtp = (
   target_rtp_bps: number,
   totals: { wagered: bigint; paid_out: bigint },
   stake: bigint,
+  max_correction: number = MAX_CORRECTION,
 ): number => {
   const target = target_rtp_bps / 10_000;
   if (stake <= 0n) return target;
   const missing_scaled = totals.wagered * BigInt(target_rtp_bps) - totals.paid_out * BPS;
   const raw = Number((missing_scaled * RATIO_SCALE) / (BPS * CORRECTION_ROUNDS * stake)) / Number(RATIO_SCALE);
-  const correction = Math.min(MAX_CORRECTION, Math.max(-MAX_CORRECTION, raw));
+  const correction = Math.min(max_correction, Math.max(-max_correction, raw));
   return Math.max(0, target + correction);
 };
 

@@ -22,11 +22,16 @@ import {
 import {
   BIG_WINS_MULTIPLIER,
   evaluateHouseProfitSteering,
+  getDailyHouseStat,
   getTodayDateString,
   loadGameHouseProfitConfig,
   roundPayoutCap,
+  withoutPlanRounds,
   type BigWinsMode,
+  type HouseProfitConfigData,
 } from '@/modules/game-bot/profit-steering.service';
+import { loadPlanStatsForDates } from './outcome-plan.service';
+import { pickFairWinner, rtpPctToBps } from './fair-outcome';
 
 type SelectInput = {
   options: BiasedOption[];
@@ -101,12 +106,72 @@ const selectPlanWinner = async (
   };
 };
 
+/**
+ * Fair mode: the game's own odds, tilted to the admin's player RTP, inside the
+ * daily loss limit and the round cap (both from the one house-profit config).
+ * Bot-policy steering, cooling, jackpot locks and "block profitable players"
+ * do not apply. A database error is thrown so the worker simply retries.
+ */
+const selectFairRoundWinner = async (
+  config: HouseProfitConfigData,
+  input: SelectInput & { game_code: string },
+): Promise<RoundWinner> => {
+  const stat_date = getTodayDateString();
+  const human_user_ids = [...new Set(input.bets.filter((bet) => !bet.is_bot).map((bet) => bet.user_id))];
+  const [daily_room, today_full, today_plan, win_targets] = await Promise.all([
+    loadDailyRoom(input.game_code, stat_date, config.max_daily_loss_coins),
+    getDailyHouseStat(input.game_code, stat_date),
+    loadPlanStatsForDates(input.game_code, [stat_date]),
+    loadActiveWinTargets(human_user_ids, input.game_code),
+  ]);
+  const today = withoutPlanRounds(today_full, today_plan);
+  const big_wins = BIG_WINS_MULTIPLIER[config.big_wins_mode] ?? BIG_WINS_MULTIPLIER.balanced;
+  const round_cap = (roundPayoutCap(config) * big_wins.numerator) / big_wins.denominator;
+  const limits = { budget_room: null, daily_room, round_cap };
+  const target_rtp_bps = rtpPctToBps(config.target_player_rtp_pct);
+
+  // An admin win target still comes first, but only inside the money limits.
+  if (win_targets.length) {
+    const { stake, payouts } = humanPayouts(input.options, input.bets);
+    const { allowed } = applyLimits(payouts, stake, limits);
+    const target_pick = pickTargetWinner(allowed.map((item) => item.option), input.bets, win_targets);
+    if (target_pick) {
+      logger.info('player_win_target_round', { game_code: input.game_code, target_id: target_pick.target_id, user_id: target_pick.user_id });
+      return { option_id: target_pick.option_id, algorithm_suffix: 'fair-v1', entropy_digest: target_pick.entropy_digest };
+    }
+  }
+
+  const pick = pickFairWinner({
+    options: input.options,
+    bets: input.bets,
+    target_rtp_bps,
+    today: { wagered: today.total_wagered, paid_out: today.total_paid_out },
+    limits,
+  });
+
+  void recordSteeringDecision(input.game_code, {
+    mode: 'FAIR_RTP',
+    allowed_option_ids: [],
+    max_allowed_human_payout: round_cap,
+    target_human_win_rate: 0,
+    big_wins_mode: config.big_wins_mode,
+    reason: `Fair odds, player RTP target ${(target_rtp_bps / 100).toFixed(1)}% (this round ${(pick.target_rtp * 100).toFixed(1)}%; limited by money limits: ${pick.limited ? 'yes' : 'no'})`,
+  });
+
+  return { option_id: pick.option_id, algorithm_suffix: pick.algorithm_suffix, entropy_digest: pick.entropy_digest };
+};
+
 export const selectRoundWinner = async (
   input: SelectInput,
 ): Promise<RoundWinner> => {
   if (input.game_code && input.bets.some((bet) => !bet.is_bot && bet.amount > 0n)) {
     const plan = await loadPlanForRound(input.game_code, input.round_started_at ?? null);
     if (plan) return selectPlanWinner(plan, { ...input, game_code: input.game_code });
+
+    // Unlike the steered path, a config read error must not fall back to
+    // other rules: loadGameHouseProfitConfig throws and the worker retries.
+    const config = await loadGameHouseProfitConfig(input.game_code);
+    if (config.outcome_mode === 'fair') return selectFairRoundWinner(config, { ...input, game_code: input.game_code });
   }
 
   const human_ids = input.bets.filter((bet) => !bet.is_bot).map((bet) => bet.user_id);
