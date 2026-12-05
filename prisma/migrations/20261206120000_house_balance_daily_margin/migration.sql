@@ -15,4 +15,3 @@ ALTER TABLE "house_balance_config"
     ADD CONSTRAINT "house_balance_config_rtp_check" CHECK ("rtp_min_pct" >= 80 AND "rtp_max_pct" <= 130 AND "rtp_min_pct" <= "rtp_max_pct");
 
 ALTER TABLE "house_balance_config" ALTER COLUMN "rtp_max_pct" SET DEFAULT 110;
-UPDATE "house_balance_config" SET "rtp_max_pct" = 110 WHERE "id" = 'global' AND "rtp_max_pct" = 100;
