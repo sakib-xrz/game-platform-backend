@@ -1,6 +1,6 @@
 -- Balance system: daily small-margin pacing (no fixed monthly amount) and an
--- optional per-round cap. The existing row switches to daily_margin at 3%,
--- with room up to 110% RTP so a day that ran too profitable can pay back.
+-- optional per-round cap. The live row picks up daily_margin at 3% when the
+-- new code runs; other live values are changed from the admin page.
 ALTER TABLE "house_balance_config"
     ADD COLUMN "pacing_mode" TEXT NOT NULL DEFAULT 'daily_margin',
     ADD COLUMN "target_margin_pct" DOUBLE PRECISION NOT NULL DEFAULT 3,
