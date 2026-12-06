@@ -532,12 +532,22 @@ const withdrawPlatformUserCoins = async (
 export { findPlatformAppByIdentifier };
 
 const GAME_DEFINITIONS = [
+  // Keep in step with the game routes in game-platform-frontend/app/games and
+  // the lobby in app/page.tsx. The legacy /games/monk-wheel URL is rewritten to
+  // /games/greedy-classic (next.config.ts), so it is not listed separately.
   {
-    gameKey: 'monk-wheel',
-    name: 'Monk Wheel',
-    description: 'High-octane wheel of fortune with up to 20x multipliers and jackpot bonuses.',
-    path: '/games/monk-wheel',
-    iconUrl: `${config.game_frontend_url}/icons/monk-wheel.png`,
+    gameKey: 'greedy',
+    name: 'Greedy',
+    description: 'High-octane wheel of fortune with big multipliers and jackpot bonuses.',
+    path: '/games/greedy',
+    iconUrl: `${config.game_frontend_url}/icons/greedy.png`,
+  },
+  {
+    gameKey: 'greedy-classic',
+    name: 'Monkey Wheel',
+    description: 'Classic wheel betting experience with proven player retention.',
+    path: '/games/greedy-classic',
+    iconUrl: `${config.game_frontend_url}/icons/greedy-classic.png`,
   },
   {
     gameKey: 'teen-patti',
@@ -545,13 +555,6 @@ const GAME_DEFINITIONS = [
     description: 'Authentic 3-card poker table with real-time multiplayer action.',
     path: '/games/teen-patti',
     iconUrl: `${config.game_frontend_url}/icons/teen-patti.png`,
-  },
-  {
-    gameKey: 'greedy-classic',
-    name: 'Greedy Classic',
-    description: 'Classic wheel betting experience with proven player retention.',
-    path: '/games/greedy-classic',
-    iconUrl: `${config.game_frontend_url}/icons/greedy-classic.png`,
   },
   {
     gameKey: 'lucky-77',
