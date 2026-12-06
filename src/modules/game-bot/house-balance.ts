@@ -176,6 +176,8 @@ export type DailyPacing = {
 
 /** Never spread a correction over less than this share of a normal day's wagers. */
 const MIN_REMAINING_SHARE = 0.1;
+/** Today's own wager pace is trusted once this share of the day has passed. */
+const MIN_PACE_SHARE = 0.1;
 
 /**
  * The player RTP that lands today (all games) on the target margin.
@@ -190,8 +192,13 @@ export const dailyMarginRtp = (input: DailyPacingInput): DailyPacing => {
   const base_rtp_pct = 100 - margin;
   const today_target_paid_out = (input.today_wagered * BigInt(Math.round(base_rtp_pct * 100))) / 10_000n;
   const owed_to_players = today_target_paid_out - input.today_paid_out;
-  const share_left = Math.max(MIN_REMAINING_SHARE, 1 - clamp(input.day_fraction_done, 0, 1));
-  const expected_remaining_wager = BigInt(Math.round(Number(input.avg_daily_wager) * share_left));
+  const done = clamp(input.day_fraction_done, 0, 1);
+  const share_left = Math.max(MIN_REMAINING_SHARE, 1 - done);
+  // On a busier-than-usual day, today's own pace predicts the rest of the day
+  // better than the history average (once enough of the day has passed).
+  const today_rate = done >= MIN_PACE_SHARE ? Number(input.today_wagered) / done : 0;
+  const per_day = Math.max(Number(input.avg_daily_wager), today_rate);
+  const expected_remaining_wager = BigInt(Math.round(per_day * share_left));
   const raw_rtp_pct =
     expected_remaining_wager > 0n
       ? base_rtp_pct + (Number(owed_to_players) / Number(expected_remaining_wager)) * 100

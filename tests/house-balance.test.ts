@@ -246,6 +246,14 @@ describe('daily margin pacing', () => {
     expect(pacing.rtp_pct).toBe(90);
   });
 
+  it('uses today\'s own pace on a busy day, so a small shortfall is not over-corrected', () => {
+    // 1.86 crore by 63% of the day against a usual 27 lakh a day.
+    const pacing = dailyMarginRtp({ ...base, day_fraction_done: 0.635, today_wagered: 18_626_890n, today_paid_out: 17_904_885n });
+    expect(pacing.owed_to_players).toBeGreaterThan(0n);
+    expect(pacing.rtp_pct).toBeGreaterThan(97);
+    expect(pacing.rtp_pct).toBeLessThan(100);
+  });
+
   it('does not explode near midnight', () => {
     const pacing = dailyMarginRtp({ ...base, day_fraction_done: 0.999, today_wagered: 2_700_000n, today_paid_out: 2_600_000n });
     expect(Number.isFinite(pacing.raw_rtp_pct)).toBe(true);
