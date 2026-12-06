@@ -254,6 +254,14 @@ describe('daily margin pacing', () => {
     expect(pacing.rtp_pct).toBeLessThan(100);
   });
 
+  it('supports a negative margin: players get more than they bet on average', () => {
+    expect(dailyMarginRtp({ ...base, margin_pct: -2 }).rtp_pct).toBe(102);
+    const ahead = dailyMarginRtp({ ...base, margin_pct: -2, day_fraction_done: 0.5, today_wagered: 1_000_000n, today_paid_out: 1_100_000n });
+    expect(ahead.rtp_pct).toBeLessThan(102);
+    expect(houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, target_margin_pct: -2 }).target_margin_pct).toBe(-2);
+    expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, target_margin_pct: -11 })).toThrow();
+  });
+
   it('does not explode near midnight', () => {
     const pacing = dailyMarginRtp({ ...base, day_fraction_done: 0.999, today_wagered: 2_700_000n, today_paid_out: 2_600_000n });
     expect(Number.isFinite(pacing.raw_rtp_pct)).toBe(true);

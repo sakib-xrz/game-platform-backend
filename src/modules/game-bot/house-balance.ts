@@ -71,8 +71,8 @@ export const DEFAULT_HOUSE_BALANCE_CONFIG: HouseBalanceConfig = {
 
 /** RTP bounds the admin may choose from, in percent. */
 export const RTP_LIMITS = { min: 80, max: 130 } as const;
-/** Allowed daily margin, in percent. */
-export const MARGIN_LIMITS = { min: 0, max: 20 } as const;
+/** Allowed daily margin, in percent. Negative = the company aims to pay out more than it takes in. */
+export const MARGIN_LIMITS = { min: -10, max: 20 } as const;
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
