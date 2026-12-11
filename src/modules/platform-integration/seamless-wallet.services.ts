@@ -4,6 +4,8 @@ import prisma from '@/lib/prisma';
 import { Prisma, WalletLedgerType } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import { ensureWallet } from '@/modules/wallet/wallet.services';
+import { redisClient } from '@/infrastructure/redis/redis.client';
+import { logger } from '@/utils/logger';
 import {
   SeamlessAppConfig,
   SeamlessWalletClient,
@@ -155,12 +157,84 @@ export type PrepaidSeamlessDebit = {
   txId?: string;
 };
 
-const BET_ROUND_TABLES = new Set([
-  'greedy_rounds',
-  'greedy_classic_rounds',
-  'lucky_77_rounds',
-  'teen_patti_rounds',
-]);
+/** Round table -> the bet and config tables the pre-debit check reads. */
+const BET_ROUND_TABLES: Record<string, { bets: string; configs: string }> = {
+  greedy_rounds: { bets: 'greedy_bets', configs: 'greedy_config_versions' },
+  greedy_classic_rounds: {
+    bets: 'greedy_classic_bets',
+    configs: 'greedy_classic_config_versions',
+  },
+  lucky_77_rounds: { bets: 'lucky_77_bets', configs: 'lucky_77_config_versions' },
+  teen_patti_rounds: { bets: 'teen_patti_bets', configs: 'teen_patti_config_versions' },
+};
+
+/**
+ * Seamless bets stop this long before betting_ends_at. The host debit takes
+ * ~0.13s (p99 ~0.5s); a bet started later than this usually found the round
+ * closed after the host had already taken the coins, and had to be reversed.
+ */
+export const SEAMLESS_BET_CLOSE_MARGIN_MS = 500;
+
+/* ------------------------------------------------------------------ */
+/* Per-player bet lock                                                 */
+/* ------------------------------------------------------------------ */
+
+const BET_LOCK_TTL_MS = 20_000;
+const BET_LOCK_WAIT_MS = 4_000;
+const BET_LOCK_POLL_MS = 15;
+const RELEASE_LOCK_SCRIPT =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+/**
+ * Runs a seamless player's bet transaction one at a time per player.
+ * Simultaneous bets of the same player collided in the serializable
+ * transaction after the host had already taken the coins, and were reversed.
+ *
+ * The host debit is already taken when this runs, so it never refuses a bet:
+ * if Redis is down or the wait runs out, the transaction runs unlocked
+ * (the previous behaviour). No-op when nothing was pre-debited.
+ */
+export async function withSeamlessBetLock<T>(
+  userId: string,
+  prepaid: PrepaidSeamlessDebit | null,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!prepaid || !redisClient.isReady) return fn();
+
+  const key = `lock:seamless-bet:${userId}`;
+  const token = randomUUID();
+  let held = false;
+  const deadline = Date.now() + BET_LOCK_WAIT_MS;
+  try {
+    for (;;) {
+      const ok = await redisClient.set(key, token, {
+        condition: 'NX',
+        expiration: { type: 'PX', value: BET_LOCK_TTL_MS },
+      });
+      if (ok) {
+        held = true;
+        break;
+      }
+      if (Date.now() >= deadline) {
+        logger.warn('seamless_bet_lock_wait_exceeded', { user_id: userId });
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, BET_LOCK_POLL_MS));
+    }
+  } catch (error) {
+    logger.warn('seamless_bet_lock_failed', { user_id: userId, error });
+  }
+
+  try {
+    return await fn();
+  } finally {
+    if (held) {
+      await redisClient
+        .eval(RELEASE_LOCK_SCRIPT, { keys: [key], arguments: [token] })
+        .catch((error) => logger.warn('seamless_bet_unlock_failed', { user_id: userId, error }));
+    }
+  }
+}
 
 /**
  * Takes the host-wallet debit for a bet BEFORE the serializable bet
@@ -199,18 +273,63 @@ export async function preDebitSeamlessBet(params: {
   });
   if (replay) return null;
 
-  // Cheap, lock-free check so obviously late bets are not debited and then
-  // refunded. The transaction still re-checks under the round lock.
-  if (!BET_ROUND_TABLES.has(params.roundTable)) {
+  // Cheap, lock-free checks so bets the transaction would refuse are never
+  // debited and then refunded. The transaction still re-checks everything
+  // under the round lock.
+  const tables = BET_ROUND_TABLES[params.roundTable];
+  if (!tables) {
     throw new Error(`Unknown bet round table: ${params.roundTable}`);
   }
-  const rows = await prisma.$queryRaw<Array<{ open: boolean }>>(Prisma.sql`
-    SELECT (status::text = 'betting_open' AND betting_ends_at > CURRENT_TIMESTAMP) AS open
-    FROM ${Prisma.raw(params.roundTable)}
-    WHERE id = ${params.roundId}
+  const rows = await prisma.$queryRaw<
+    Array<{
+      open: boolean;
+      min_bet: bigint;
+      max_single_bet: bigint;
+      max_round_bet: bigint;
+      committed: bigint;
+      in_flight: bigint;
+    }>
+  >(Prisma.sql`
+    SELECT
+      (game_round.status::text = 'betting_open'
+        AND game_round.betting_ends_at > CURRENT_TIMESTAMP
+          + make_interval(secs => ${SEAMLESS_BET_CLOSE_MARGIN_MS / 1000})) AS open,
+      config.min_bet,
+      config.max_single_bet,
+      config.max_round_bet,
+      (SELECT COALESCE(SUM(bet.amount), 0)::bigint
+         FROM ${Prisma.raw(tables.bets)} AS bet
+        WHERE bet.round_id = game_round.id AND bet.user_id = ${params.userId}) AS committed,
+      (SELECT COALESCE(SUM(transfer.amount), 0)::bigint
+         FROM seamless_wallet_transfers AS transfer
+        WHERE transfer.user_id = ${params.userId}
+          AND transfer.created_at > CURRENT_TIMESTAMP - interval '1 hour'
+          AND transfer.round_id = game_round.id
+          AND transfer.direction = 'debit'
+          AND transfer.status = 'pending'
+          AND NOT EXISTS (
+            SELECT 1 FROM ${Prisma.raw(tables.bets)} AS done
+             WHERE done.id = transfer.reference_id
+          )) AS in_flight
+    FROM ${Prisma.raw(params.roundTable)} AS game_round
+    JOIN ${Prisma.raw(tables.configs)} AS config
+      ON config.id = game_round.config_version_id
+    WHERE game_round.id = ${params.roundId}
   `);
-  if (!rows[0]?.open) {
+  const round = rows[0];
+  if (!round?.open) {
     throw new AppError(httpStatus.CONFLICT, 'Betting is closed for this round');
+  }
+  if (params.amount < round.min_bet || params.amount > round.max_single_bet) {
+    throw new AppError(
+      httpStatus.BAD_REQUEST,
+      `Bet must be between ${round.min_bet.toString()} and ${round.max_single_bet.toString()}`,
+    );
+  }
+  // in_flight = this player's other bets in this round whose host debit is
+  // taken or underway but whose bet has not committed yet.
+  if (round.committed + round.in_flight + params.amount > round.max_round_bet) {
+    throw new AppError(httpStatus.BAD_REQUEST, 'Maximum round bet limit exceeded');
   }
 
   const idempotencyKey = seamlessKeys.betDebit(params.betId);

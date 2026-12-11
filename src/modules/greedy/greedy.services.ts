@@ -14,6 +14,7 @@ import {
 } from '@/modules/wallet/wallet.services';
 import { processSeamlessBetDebit,
   preDebitSeamlessBet,
+  withSeamlessBetLock,
   type PrepaidSeamlessDebit,
 } from '@/modules/platform-integration/seamless-wallet.services';
 import {
@@ -801,8 +802,12 @@ const placeBet = async (user_id: string, payload: PlaceBetBody) => {
       idempotencyScope: GREEDY_IDEMPOTENCY_SCOPE,
       clientRequestId: payload.client_request_id,
     });
-    const response = await withWalletInitializationRetry(user_id, () =>
-      placeBetTransaction(user_id, payload, bet_id, prepaid),
+    // One bet transaction at a time per seamless player: simultaneous
+    // taps collided here after the host had already taken the coins.
+    const response = await withSeamlessBetLock(user_id, prepaid, () =>
+      withWalletInitializationRetry(user_id, () =>
+        placeBetTransaction(user_id, payload, bet_id, prepaid),
+      ),
     );
     if (response.bet_id === bet_id) {
       await markSeamlessBetCommitted(bet_id);

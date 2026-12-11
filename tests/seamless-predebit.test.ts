@@ -38,6 +38,16 @@ const seamlessUser = (id: string) => ({
   },
 });
 
+const openRound = (over: Record<string, unknown> = {}) => [{
+  open: true,
+  min_bet: 100n,
+  max_single_bet: 10_000n,
+  max_round_bet: 50_000n,
+  committed: 0n,
+  in_flight: 0n,
+  ...over,
+}];
+
 const input = (userId: string) => ({
   userId,
   amount: 500n,
@@ -86,7 +96,7 @@ describe('preDebitSeamlessBet', () => {
   it('journals, debits the host and marks it confirmed for an open round', async () => {
     mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u4'));
     mocks.idempotencyFindUnique.mockResolvedValue(null);
-    mocks.queryRaw.mockResolvedValue([{ open: true }]);
+    mocks.queryRaw.mockResolvedValue(openRound());
     const debit = vi.spyOn(SeamlessWalletClient, 'debitRemoteBet').mockResolvedValue({ balanceAfter: 1500n, txId: 'tx-9' });
 
     const result = await preDebitSeamlessBet(input('u4'));
@@ -95,6 +105,46 @@ describe('preDebitSeamlessBet', () => {
     expect(debit).toHaveBeenCalledOnce();
     expect(mocks.transferUpdateMany).toHaveBeenCalledOnce();
     expect(result).toEqual({ idempotencyKey: expect.any(String), balanceAfter: 1500n, txId: 'tx-9' });
+  });
+
+  it('stops seamless bets 0.5s before betting ends', async () => {
+    mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u6'));
+    mocks.idempotencyFindUnique.mockResolvedValue(null);
+    mocks.queryRaw.mockResolvedValue([{ open: false }]);
+    await expect(preDebitSeamlessBet(input('u6'))).rejects.toMatchObject({ statusCode: 409 });
+    const sql = mocks.queryRaw.mock.calls[0]![0];
+    expect(sql.strings.join('?')).toContain('make_interval(secs =>');
+    expect(sql.values).toContain(0.5);
+  });
+
+  it('refuses a bet over the round limit (committed + in-flight) before touching the host wallet', async () => {
+    mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u7'));
+    mocks.idempotencyFindUnique.mockResolvedValue(null);
+    mocks.queryRaw.mockResolvedValue(openRound({ committed: 49_000n, in_flight: 600n }));
+    const debit = vi.spyOn(SeamlessWalletClient, 'debitRemoteBet');
+    await expect(preDebitSeamlessBet(input('u7'))).rejects.toMatchObject({
+      statusCode: 400,
+      message: 'Maximum round bet limit exceeded',
+    });
+    expect(debit).not.toHaveBeenCalled();
+    expect(mocks.transferCreateMany).not.toHaveBeenCalled();
+  });
+
+  it('allows a bet that exactly reaches the round limit', async () => {
+    mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u8'));
+    mocks.idempotencyFindUnique.mockResolvedValue(null);
+    mocks.queryRaw.mockResolvedValue(openRound({ committed: 49_000n, in_flight: 500n }));
+    vi.spyOn(SeamlessWalletClient, 'debitRemoteBet').mockResolvedValue({});
+    await expect(preDebitSeamlessBet(input('u8'))).resolves.toMatchObject({ idempotencyKey: expect.any(String) });
+  });
+
+  it('refuses a bet outside min/max single bet before touching the host wallet', async () => {
+    mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u9'));
+    mocks.idempotencyFindUnique.mockResolvedValue(null);
+    mocks.queryRaw.mockResolvedValue(openRound({ min_bet: 1_000n }));
+    const debit = vi.spyOn(SeamlessWalletClient, 'debitRemoteBet');
+    await expect(preDebitSeamlessBet(input('u9'))).rejects.toMatchObject({ statusCode: 400 });
+    expect(debit).not.toHaveBeenCalled();
   });
 
   it('rejects unknown round tables', async () => {
