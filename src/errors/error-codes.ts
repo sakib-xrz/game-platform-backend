@@ -174,14 +174,15 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
   [/^amount cannot be zero$/, 'AMOUNT_ZERO'],
   [/^Player wallet not (found for user ID|initialized)$/, 'WALLET_NOT_FOUND'],
 
+  [/^This bet attempt was already closed without a bet/, 'DUPLICATE'],
   [/^Remote wallet_base_url is not configured/, 'HOST_WALLET_NOT_CONFIGURED'],
   [/^(Host wallet did not respond to bet debit|Host wallet balance check failed)/, 'HOST_WALLET_TIMEOUT'],
-  [/^Your wallet is temporarily locked by host app$/, 'HOST_WALLET_LOCKED'],
+  [/^(Your wallet is temporarily locked by host app|Your wallet is locked in the host app)/, 'HOST_WALLET_LOCKED'],
   [/^(Host wallet |Failed to read balance from host wallet)/, 'HOST_WALLET_ERROR'],
 
   [/^(Player token is required for host app players|Authenticated player identity is required|Player identity missing|Player token has no app claim|appKey is required or must be present in token app claim|Invalid or expired player token: .*|Invalid player token: .*)$/, 'PLAYER_AUTH_REQUIRED'],
   [/^(Platform integration requires .*|Invalid app credentials)$/, 'APP_AUTH_FAILED'],
-  [/^(Platform app is disabled|Platform user is disabled)$/, 'APP_DISABLED'],
+  [/^(Platform app is disabled|Platform user is disabled|Betting is disabled for this account)/, 'APP_DISABLED'],
   [/^(Platform app is mandatory|Selected platform app does not exist)$/, 'APP_REQUIRED'],
   [/^A platform app with this package name already exists$/, 'APP_DUPLICATE'],
   [/^Platform app not found/, 'APP_NOT_FOUND'],

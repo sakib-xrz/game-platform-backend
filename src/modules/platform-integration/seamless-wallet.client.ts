@@ -18,8 +18,110 @@ export type SeamlessBalanceResponse = {
   success?: boolean;
   balance: number | string;
   currency?: string;
+  locked?: boolean;
+  frozen?: boolean;
+  isLocked?: boolean;
+  is_locked?: boolean;
+  walletLocked?: boolean;
+  wallet_locked?: boolean;
+  diamondsLocked?: boolean;
+  diamonds_locked?: boolean;
+  bettingAllowed?: boolean;
+  betting_allowed?: boolean;
+  status?: string;
   [key: string]: unknown;
 };
+
+export type SeamlessWalletInfo = {
+  balance: bigint;
+  locked: boolean;
+  lockReason: string | null;
+};
+
+export const PLAYER_WALLET_LOCKED_MESSAGE =
+  'Your wallet is locked in the host app, so bets cannot be placed right now. Please unlock your wallet in the app or contact support.';
+
+const AUTH_ERROR_CODES = new Set([
+  'SIGNATURE_INVALID',
+  'INVALID_SIGNATURE',
+  'TIMESTAMP_EXPIRED',
+  'NONCE_REPLAY',
+  'UNAUTHORIZED',
+  'OPERATOR_NOT_FOUND',
+]);
+
+export function isHostWalletLockedFailure(
+  status: number,
+  errorJson: Record<string, unknown> | null,
+): boolean {
+  const code = typeof errorJson?.code === 'string' ? errorJson.code.trim().toUpperCase() : '';
+  if (code && AUTH_ERROR_CODES.has(code)) return false;
+  if (status === 401) return false;
+
+  if (status === 423) return true;
+  if (
+    code &&
+    /(WALLET|DIAMOND|DIAMONDS|COIN|COINS|ACCOUNT|PLAYER|USER)_(FROZEN|LOCKED|SUSPENDED|BLOCKED|DISABLED)|^(FROZEN|LOCKED|ACCOUNT_LOCKED|DIAMONDS_LOCKED)$/.test(
+      code,
+    )
+  ) {
+    return true;
+  }
+
+  const message = typeof errorJson?.message === 'string' ? errorJson.message : '';
+  // Hosts answer a locked wallet with varying 4xx statuses and codes (Kotha
+  // live answered "Player diamonds are locked"). A 4xx is a definitive
+  // refusal; 5xx and 409 (idempotency replay) are never treated as a lock.
+  if (
+    status >= 400 &&
+    status < 500 &&
+    status !== 409 &&
+    /\b(locked|frozen|suspended|blocked)\b/i.test(message)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isHostInsufficientBalanceFailure(
+  status: number,
+  errorJson: Record<string, unknown> | null,
+): boolean {
+  const code = typeof errorJson?.code === 'string' ? errorJson.code.trim().toUpperCase() : '';
+  if ((status === 400 || status === 422) && code === 'INSUFFICIENT_BALANCE') {
+    return true;
+  }
+  const message = typeof errorJson?.message === 'string' ? errorJson.message : '';
+  return (
+    (status === 400 || status === 422) &&
+    /\b(insufficient|not enough (coins|diamonds|balance|funds))\b/i.test(message)
+  );
+}
+
+function extractBalancePayloadLock(data: SeamlessBalanceResponse): boolean {
+  if (
+    data.locked === true ||
+    data.frozen === true ||
+    data.isLocked === true ||
+    data.is_locked === true ||
+    data.walletLocked === true ||
+    data.wallet_locked === true ||
+    data.diamondsLocked === true ||
+    data.diamonds_locked === true ||
+    data.bettingAllowed === false ||
+    data.betting_allowed === false
+  ) {
+    return true;
+  }
+  if (
+    typeof data.status === 'string' &&
+    /^(locked|frozen|suspended|blocked)$/i.test(data.status.trim())
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export type SeamlessTransactionResponse = {
   success?: boolean;
@@ -81,13 +183,13 @@ function cleanBaseUrl(rawUrl: string): string {
  */
 export class SeamlessWalletClient {
   /**
-   * Reads player balance from 3rd-party host app.
+   * Reads player balance and optional lock state from 3rd-party host app.
    * GET /internal/wallet/{userId}/balance
    */
-  static async getRemoteBalance(
+  static async getRemoteWalletInfo(
     app: SeamlessAppConfig,
     externalUserId: string,
-  ): Promise<bigint> {
+  ): Promise<SeamlessWalletInfo> {
     if (!app.wallet_base_url) {
       throw new AppError(
         httpStatus.BAD_REQUEST,
@@ -115,6 +217,31 @@ export class SeamlessWalletClient {
 
       if (!response.ok) {
         const errorText = await response.text();
+        let errorJson: Record<string, unknown> | null = null;
+        try {
+          errorJson = JSON.parse(errorText) as Record<string, unknown>;
+        } catch {
+          errorJson = null;
+        }
+        if (isHostWalletLockedFailure(response.status, errorJson)) {
+          logger.warn('seamless_wallet_balance_reported_locked', {
+            app_id: app.id,
+            user_id: externalUserId,
+            status: response.status,
+            code: errorJson?.code,
+            host_message: errorJson?.message,
+          });
+          const rawBalance = errorJson?.balance ?? errorJson?.coins;
+          const parsedBalance =
+            rawBalance !== undefined && !Number.isNaN(Number(rawBalance)) && Number(rawBalance) >= 0
+              ? BigInt(Math.floor(Number(rawBalance)))
+              : 0n;
+          return {
+            balance: parsedBalance,
+            locked: true,
+            lockReason: PLAYER_WALLET_LOCKED_MESSAGE,
+          };
+        }
         logger.error('seamless_wallet_balance_failed', {
           app_id: app.id,
           user_id: externalUserId,
@@ -138,7 +265,12 @@ export class SeamlessWalletClient {
         );
       }
 
-      return BigInt(Math.floor(balanceNum));
+      const locked = extractBalancePayloadLock(data);
+      return {
+        balance: BigInt(Math.floor(balanceNum)),
+        locked,
+        lockReason: locked ? PLAYER_WALLET_LOCKED_MESSAGE : null,
+      };
     } catch (err: any) {
       if (err instanceof AppError) throw err;
       logger.error('seamless_wallet_network_error', {
@@ -150,6 +282,18 @@ export class SeamlessWalletClient {
         `Host wallet balance check failed: ${err.message}`,
       );
     }
+  }
+
+  /**
+   * Reads player balance from 3rd-party host app.
+   * GET /internal/wallet/{userId}/balance
+   */
+  static async getRemoteBalance(
+    app: SeamlessAppConfig,
+    externalUserId: string,
+  ): Promise<bigint> {
+    const info = await this.getRemoteWalletInfo(app, externalUserId);
+    return info.balance;
   }
 
   /**
@@ -232,15 +376,29 @@ export class SeamlessWalletClient {
     }
 
     if (!response.ok) {
-      let errorJson: any = null;
+      let errorJson: Record<string, unknown> | null = null;
       try {
-        errorJson = await response.json();
+        errorJson = (await response.json()) as Record<string, unknown>;
       } catch {
         // Ignored
       }
 
-      if (response.status === 400 && errorJson?.code === 'INSUFFICIENT_BALANCE') {
-        throw new AppError(httpStatus.BAD_REQUEST, 'Insufficient wallet balance in host app');
+      logger.warn('seamless_wallet_debit_rejected', {
+        app_id: app.id,
+        user_id: params.externalUserId,
+        idempotencyKey: params.idempotencyKey,
+        status: response.status,
+        code: errorJson?.code,
+        host_message: errorJson?.message,
+      });
+
+      if (isHostInsufficientBalanceFailure(response.status, errorJson)) {
+        throw new AppError(
+          httpStatus.BAD_REQUEST,
+          'Insufficient wallet balance in host app',
+          undefined,
+          'INSUFFICIENT_BALANCE',
+        );
       }
 
       // Some hosts answer a replayed idempotencyKey with 409 instead of the
@@ -250,14 +408,38 @@ export class SeamlessWalletClient {
         if (replay.status === 'FOUND') return {};
       }
 
-      if (response.status === 403 && errorJson?.code === 'WALLET_FROZEN') {
-        throw new AppError(httpStatus.FORBIDDEN, 'Your wallet is temporarily locked by host app');
+      if (isHostWalletLockedFailure(response.status, errorJson)) {
+        throw new AppError(
+          httpStatus.FORBIDDEN,
+          PLAYER_WALLET_LOCKED_MESSAGE,
+          undefined,
+          'HOST_WALLET_LOCKED',
+        );
       }
 
-      const msg = errorJson?.message || `HTTP ${response.status}`;
+      if (response.status === 404) {
+        throw new AppError(
+          httpStatus.FORBIDDEN,
+          'Platform user not found for this app',
+          undefined,
+          'PLAYER_NOT_FOUND',
+        );
+      }
+
+      if (response.status === 400 || response.status === 422) {
+        throw new AppError(
+          httpStatus.BAD_REQUEST,
+          'Host wallet declined this bet. No coins were deducted.',
+          undefined,
+          'HOST_WALLET_ERROR',
+        );
+      }
+
       throw new AppError(
         httpStatus.BAD_GATEWAY,
-        `Host wallet rejected bet debit: ${msg}`,
+        'Host wallet could not process this bet right now. Please try again.',
+        undefined,
+        'HOST_WALLET_ERROR',
       );
     }
 

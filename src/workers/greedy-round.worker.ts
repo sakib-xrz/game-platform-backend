@@ -24,6 +24,8 @@ import {
 import { getGreedyTopWinnersByRound } from '@/modules/greedy/greedy.leaderboard';
 import {
   allocateGreedyWinningBetPayouts,
+  computeGreedyDailyRoundNumber,
+  greedyPhaseSequence,
   winningOptionIndex,
   withSerializableRetry,
 } from '@/modules/greedy/greedy.utils';
@@ -120,6 +122,15 @@ const createRoundIfNeeded = async (): Promise<void> => {
       },
     });
 
+    const daily_round_number = await computeGreedyDailyRoundNumber(
+      {
+        gameId: game.id,
+        roundNumber: round_number,
+        roundCreatedAt: round.created_at ?? now,
+      },
+      tx,
+    );
+
     await tx.greedyRuntimeState.update({
       where: { game_id: game.id },
       data: {
@@ -138,6 +149,8 @@ const createRoundIfNeeded = async (): Promise<void> => {
         payload: {
           round_id: round.id,
           round_number: round_number.toString(),
+          daily_round_number,
+          phase_seq: greedyPhaseSequence(GreedyRoundStatus.betting_open),
           betting_started_at: now.toISOString(),
           betting_ends_at: betting_ends_at.toISOString(),
           options: config.options.map((option) => ({
@@ -169,20 +182,27 @@ const lockRound = async (round_id: string): Promise<void> => {
     // UPDATE conflicts with the FOR SHARE lock held by in-flight accepted bets.
     // This creates a hard barrier: once this transition commits, no bet from
     // the betting phase can still commit afterward.
-    const rows = await tx.$queryRaw<Array<{ locked_at: Date }>>(Prisma.sql`
-      UPDATE greedy_rounds
+    const rows = await tx.$queryRaw<
+      Array<{ locked_at: Date; round_number: bigint; lock_duration_ms: number }>
+    >(Prisma.sql`
+      UPDATE greedy_rounds AS r
       SET
         status = 'betting_locked'::greedy_round_status,
         locked_at = CURRENT_TIMESTAMP,
         updated_at = CURRENT_TIMESTAMP
-      WHERE id = ${round_id}
-        AND status = 'betting_open'::greedy_round_status
-        AND betting_ends_at <= CURRENT_TIMESTAMP
-      RETURNING locked_at
+      FROM greedy_config_versions AS c
+      WHERE r.id = ${round_id}
+        AND c.id = r.config_version_id
+        AND r.status = 'betting_open'::greedy_round_status
+        AND r.betting_ends_at <= CURRENT_TIMESTAMP
+      RETURNING r.locked_at, r.round_number, c.lock_duration_ms
     `);
 
-    const transitioned_at = rows[0]?.locked_at;
-    if (!transitioned_at) return null;
+    const transitioned = rows[0];
+    if (!transitioned?.locked_at) return null;
+    const lock_ends_at = new Date(
+      transitioned.locked_at.getTime() + transitioned.lock_duration_ms,
+    );
 
     await tx.outboxEvent.create({
       data: {
@@ -190,10 +210,16 @@ const lockRound = async (round_id: string): Promise<void> => {
         aggregate_id: round_id,
         event_type: 'greedy.round.locked',
         socket_room: GREEDY_SOCKET_ROOM,
-        payload: { round_id, locked_at: transitioned_at.toISOString() },
+        payload: {
+          round_id,
+          round_number: transitioned.round_number.toString(),
+          phase_seq: greedyPhaseSequence(GreedyRoundStatus.betting_locked),
+          locked_at: transitioned.locked_at.toISOString(),
+          lock_ends_at: lock_ends_at.toISOString(),
+        },
       },
     });
-    return transitioned_at;
+    return transitioned.locked_at;
   });
 
   if (locked_at) await cacheRound(round_id);
@@ -323,6 +349,8 @@ const startDrawing = async (round_id: string): Promise<void> => {
         socket_room: GREEDY_SOCKET_ROOM,
         payload: {
           round_id: round.id,
+          round_number: round.round_number.toString(),
+          phase_seq: greedyPhaseSequence(GreedyRoundStatus.drawing),
           drawing_started_at: drawing_started_at.toISOString(),
           result_reveal_at: result_reveal_at.toISOString(),
           winning_option_index,
@@ -377,12 +405,17 @@ const revealResult = async (round_id: string): Promise<void> => {
     });
     if (!updated.count) return;
     await tx.greedyRoundResult.update({ where: { round_id: round.id }, data: { revealed_at } });
+    const result_ends_at = new Date(
+      revealed_at.getTime() + round.config_version.result_duration_ms,
+    );
     await tx.outboxEvent.create({
       data: {
         aggregate_type: 'greedy_round', aggregate_id: round.id,
         event_type: 'greedy.round.result', socket_room: GREEDY_SOCKET_ROOM,
         payload: {
           round_id: round.id,
+          round_number: round.round_number.toString(),
+          phase_seq: greedyPhaseSequence(GreedyRoundStatus.result_revealed),
           winning_option_index,
           winning_option: {
             id: round.result!.winning_option.id,
@@ -394,6 +427,7 @@ const revealResult = async (round_id: string): Promise<void> => {
           },
           top_winners: top_winners_by_round.get(round.id) ?? [],
           revealed_at: revealed_at.toISOString(),
+          result_ends_at: result_ends_at.toISOString(),
         },
       },
     });
@@ -566,7 +600,11 @@ const settleRoundBatch = async (round_id: string): Promise<void> => {
           aggregate_id: round_id,
           event_type: 'greedy.round.settled',
           socket_room: GREEDY_SOCKET_ROOM,
-          payload: { round_id, settled_at: settled_at.toISOString() },
+          payload: {
+            round_id,
+            phase_seq: greedyPhaseSequence(GreedyRoundStatus.settled),
+            settled_at: settled_at.toISOString(),
+          },
         },
       });
       return true;
@@ -607,7 +645,12 @@ const closeSettledRound = async (round_id: string): Promise<void> => {
       data: {
         aggregate_type: 'greedy_round', aggregate_id: round_id,
         event_type: 'greedy.round.closed', socket_room: GREEDY_SOCKET_ROOM,
-        payload: { round_id, closed_at: now.toISOString() },
+        payload: {
+          round_id,
+          round_number: round.round_number.toString(),
+          phase_seq: greedyPhaseSequence(GreedyRoundStatus.closed),
+          closed_at: now.toISOString(),
+        },
       },
     });
   });

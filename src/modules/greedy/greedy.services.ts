@@ -12,9 +12,11 @@ import {
   WalletInitializationRequiredError,
   withWalletInitializationRetry,
 } from '@/modules/wallet/wallet.services';
-import { processSeamlessBetDebit,
+import {
+  getPlayerBettingBlockStatus,
+  processSeamlessBetDebit,
   preDebitSeamlessBet,
-  withSeamlessBetLock,
+  withPlayerBetLock,
   type PrepaidSeamlessDebit,
 } from '@/modules/platform-integration/seamless-wallet.services';
 import {
@@ -46,6 +48,9 @@ import type { PlaceBetBody } from './greedy.validation';
 import type { WalletBalanceUpdatedPayload } from '@/modules/wallet/wallet.types';
 import {
   buildGreedyBetPlacedPayload,
+  computeGreedyDailyRoundNumber,
+  deterministicGreedyBetId,
+  greedyPhaseSequence,
   withSerializableRetry,
   withPayoutMultiplier,
   withPayoutMultipliers,
@@ -153,6 +158,29 @@ const decorateResult = <T extends ResultWithWinningOption>(
   };
 };
 
+// A round's daily number never changes once the round exists, and every
+// player polls the snapshot, so count today's rounds once per round.
+const DAILY_ROUND_NUMBER_CACHE_MAX = 32;
+const dailyRoundNumberCache = new Map<string, Promise<number>>();
+const getCachedDailyRoundNumber = (
+  round_id: string,
+  compute: () => Promise<number>,
+): Promise<number> => {
+  const cached = dailyRoundNumberCache.get(round_id);
+  if (cached) return cached;
+  const pending = compute().catch((error) => {
+    dailyRoundNumberCache.delete(round_id);
+    throw error;
+  });
+  dailyRoundNumberCache.set(round_id, pending);
+  while (dailyRoundNumberCache.size > DAILY_ROUND_NUMBER_CACHE_MAX) {
+    const oldest = dailyRoundNumberCache.keys().next().value;
+    if (oldest === undefined) break;
+    dailyRoundNumberCache.delete(oldest);
+  }
+  return pending;
+};
+
 const getSnapshot = async (user_id: string) => {
   const [
     game,
@@ -183,8 +211,10 @@ const getSnapshot = async (user_id: string) => {
                 status: true,
                 betting_started_at: true,
                 betting_ends_at: true,
+                locked_at: true,
                 drawing_started_at: true,
                 result_reveal_at: true,
+                created_at: true,
               },
             },
           },
@@ -397,9 +427,21 @@ const getSnapshot = async (user_id: string) => {
       round.result ? [toLeaderboardTarget(round.result)] : [],
     ),
   ];
-  const top_winners_by_round = await getGreedyTopWinnersByRound(
-    leaderboard_targets,
-  );
+  const [top_winners_by_round, daily_round_number, betting_blocked] =
+    await Promise.all([
+      getGreedyTopWinnersByRound(leaderboard_targets),
+      current_round
+        ? getCachedDailyRoundNumber(current_round.id, () =>
+            computeGreedyDailyRoundNumber({
+              gameId: game.id,
+              roundNumber: current_round.round_number,
+              roundCreatedAt:
+                current_round.created_at ?? current_round.betting_started_at,
+            }),
+          )
+        : Promise.resolve(null),
+      getPlayerBettingBlockStatus(user_id),
+    ]);
 
   const public_active_config = {
     ...active_config,
@@ -412,6 +454,20 @@ const getSnapshot = async (user_id: string) => {
       }
     : null;
 
+  const lock_anchor_at =
+    current_round?.locked_at ?? current_round?.betting_ends_at ?? null;
+  const lock_ends_at =
+    current_round && lock_anchor_at && public_current_config
+      ? new Date(lock_anchor_at.getTime() + public_current_config.lock_duration_ms)
+      : null;
+  const result_ends_at =
+    current_round?.result_reveal_at && public_current_config
+      ? new Date(
+          current_round.result_reveal_at.getTime() +
+            public_current_config.result_duration_ms,
+        )
+      : null;
+
   return {
     server_time: new Date(),
     game: { code: game.code, name: game.name, status: game.status },
@@ -419,16 +475,22 @@ const getSnapshot = async (user_id: string) => {
       status: game.greedy_runtime_state.status,
       revision: game.greedy_runtime_state.revision,
     },
+    betting_blocked,
     active_config: public_active_config,
     round: current_round
       ? {
           id: current_round.id,
           round_number: current_round.round_number,
+          daily_round_number: daily_round_number ?? 1,
           status: current_round.status,
+          phase_seq: greedyPhaseSequence(current_round.status),
           betting_started_at: current_round.betting_started_at,
           betting_ends_at: current_round.betting_ends_at,
+          locked_at: current_round.locked_at ?? null,
+          lock_ends_at,
           drawing_started_at: current_round.drawing_started_at,
           result_reveal_at: current_round.result_reveal_at,
+          result_ends_at,
           config_version_id: current_round.config_version_id,
           betting_duration_ms:
             public_current_config!.betting_duration_ms,
@@ -784,66 +846,108 @@ const placeBetTransaction = async (
   });
 };
 
+const findExistingIdempotentBet = async (
+  user_id: string,
+  client_request_id: string,
+  expected_hash: string,
+): Promise<BetResponse | null> => {
+  if (typeof prisma.idempotencyRecord?.findUnique !== 'function') return null;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const existing = await prisma.idempotencyRecord.findUnique({
+      where: {
+        user_id_scope_idempotency_key: {
+          user_id,
+          scope: GREEDY_IDEMPOTENCY_SCOPE,
+          idempotency_key: client_request_id,
+        },
+      },
+    });
+    if (!existing) return null;
+    if (existing.request_hash !== expected_hash) {
+      throw new AppError(
+        httpStatus.CONFLICT,
+        'Idempotency key was already used for another request',
+      );
+    }
+    if (existing.status === IdempotencyStatus.completed && existing.response_body) {
+      return existing.response_body as unknown as BetResponse;
+    }
+    if (existing.status !== IdempotencyStatus.processing) {
+      return null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return null;
+};
+
 const placeBet = async (user_id: string, payload: PlaceBetBody) => {
   if (await isBotUserId(user_id)) {
     return placeBetTransaction(user_id, payload);
   }
-  const bet_id = randomUUID();
-  try {
-    // Seamless players: take the host debit before the transaction so no
-    // HTTP call runs while the round row is locked.
-    const prepaid = await preDebitSeamlessBet({
-      userId: user_id,
-      amount: BigInt(payload.amount),
-      betId: bet_id,
-      gameCode: GREEDY_GAME_CODE,
-      roundId: payload.round_id,
-      roundTable: 'greedy_rounds',
-      idempotencyScope: GREEDY_IDEMPOTENCY_SCOPE,
-      clientRequestId: payload.client_request_id,
-    });
-    // One bet transaction at a time per seamless player: simultaneous
-    // taps collided here after the host had already taken the coins.
-    const response = await withSeamlessBetLock(user_id, prepaid, () =>
-      withWalletInitializationRetry(user_id, () =>
-        placeBetTransaction(user_id, payload, bet_id, prepaid),
-      ),
+  const req_hash = requestHash(payload);
+  const bet_id = deterministicGreedyBetId(
+    user_id,
+    GREEDY_IDEMPOTENCY_SCOPE,
+    payload.client_request_id,
+  );
+
+  return withPlayerBetLock(user_id, async () => {
+    const replayed = await findExistingIdempotentBet(
+      user_id,
+      payload.client_request_id,
+      req_hash,
     );
-    if (response.bet_id === bet_id) {
-      await markSeamlessBetCommitted(bet_id);
-    } else {
-      // Answered from an earlier identical request: this attempt's debit
-      // (if any) belongs to no bet and must be given back.
-      await compensateFailedSeamlessBet(bet_id);
-    }
-    return response;
-  } catch (error) {
-    // The bet did not commit. If the host wallet already took the coins for
-    // this bet (seamless mode), give them back right away.
-    await compensateFailedSeamlessBet(bet_id);
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === 'P2002'
-    ) {
-      const existing = await prisma.idempotencyRecord.findUnique({
-        where: {
-          user_id_scope_idempotency_key: {
-            user_id,
-            scope: GREEDY_IDEMPOTENCY_SCOPE,
-            idempotency_key: payload.client_request_id,
-          },
-        },
+    if (replayed) return replayed;
+
+    try {
+      // Seamless players: take (or recover) the host debit before the DB
+      // transaction so no HTTP call runs while the round row is locked.
+      const prepaid = await preDebitSeamlessBet({
+        userId: user_id,
+        amount: BigInt(payload.amount),
+        betId: bet_id,
+        gameCode: GREEDY_GAME_CODE,
+        roundId: payload.round_id,
+        roundTable: 'greedy_rounds',
+        idempotencyScope: GREEDY_IDEMPOTENCY_SCOPE,
+        clientRequestId: payload.client_request_id,
       });
-      if (
-        existing?.request_hash === requestHash(payload) &&
-        existing.status === IdempotencyStatus.completed &&
-        existing.response_body
-      ) {
-        return existing.response_body as unknown as BetResponse;
+      const response = await withWalletInitializationRetry(user_id, () =>
+        placeBetTransaction(user_id, payload, bet_id, prepaid),
+      );
+      if (response.bet_id === bet_id) {
+        await markSeamlessBetCommitted(bet_id);
+      } else {
+        await compensateFailedSeamlessBet(bet_id);
       }
+      return response;
+    } catch (error) {
+      const isAmbiguousTimeout =
+        error instanceof AppError &&
+        error.statusCode === httpStatus.GATEWAY_TIMEOUT;
+      // On definitive failures after pre-debit (e.g. round closed right at
+      // deadline), refund the host debit immediately. On an ambiguous gateway
+      // timeout, leave the journal row pending so an immediate client retry
+      // with the same client_request_id can recover a late-landing debit
+      // without losing a paid bet (or the background reconciler refunds it if
+      // abandoned).
+      if (!isAmbiguousTimeout) {
+        await compensateFailedSeamlessBet(bet_id);
+      }
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const existing = await findExistingIdempotentBet(
+          user_id,
+          payload.client_request_id,
+          req_hash,
+        );
+        if (existing) return existing;
+      }
+      throw error;
     }
-    throw error;
-  }
+  });
 };
 
 const getMyBets = async (user_id: string, page = 1, limit = 20) => {

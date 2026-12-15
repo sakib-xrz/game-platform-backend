@@ -1,11 +1,88 @@
 import { Prisma } from '@/generated/prisma/client';
 import prisma from '@/lib/prisma';
 import { resolveGameIdentitySync } from '@/modules/game-bot/bot-identity';
+import { getLeaderboardDayWindow } from '@/modules/leaderboard/daily-leaderboard.helpers';
+import { sha256 } from '@/utils/hash';
 import type {
   GreedyBetPlacedPayload,
   GreedyPublicIdentity,
   GreedyTopWinner,
 } from './greedy.types';
+
+const GREEDY_PHASE_SEQUENCE: Record<string, number> = {
+  created: 0,
+  betting_open: 1,
+  betting_locked: 2,
+  result_ready: 3,
+  drawing: 4,
+  result_revealed: 5,
+  settling: 6,
+  settled: 7,
+  closed: 8,
+  cancelled: 9,
+};
+
+export const greedyPhaseSequence = (status: string): number =>
+  GREEDY_PHASE_SEQUENCE[status] ?? 0;
+
+/**
+ * Deterministic RFC 4122 UUID derived from (userId, scope, clientRequestId).
+ * Retrying or replaying the same clientRequestId always produces the same betId
+ * and host-wallet idempotencyKey (`game-bet:{betId}`), preventing double debits.
+ */
+export const deterministicGreedyBetId = (
+  userId: string,
+  scope: string,
+  clientRequestId: string,
+): string => {
+  const hex = sha256(`bet-id:v1|${userId}|${scope}|${clientRequestId}`);
+  const timeLow = hex.slice(0, 8);
+  const timeMid = hex.slice(8, 12);
+  const timeHiAndVersion = `4${hex.slice(13, 16)}`;
+  const variantNibble = ((parseInt(hex.slice(16, 17), 16) & 0x3) | 0x8).toString(16);
+  const clockSeq = `${variantNibble}${hex.slice(17, 20)}`;
+  const node = hex.slice(20, 32);
+  return `${timeLow}-${timeMid}-${timeHiAndVersion}-${clockSeq}-${node}`;
+};
+
+/**
+ * Computes the 1-based round number within the round's calendar day using the
+ * exact same Asia/Dhaka day-boundary rule as Today's Leaderboard.
+ * Anchoring the window to `roundCreatedAt` keeps a midnight-crossing round on
+ * its creation day's number until the first post-midnight round opens as #1.
+ */
+export const computeGreedyDailyRoundNumber = async (
+  params: {
+    gameId: string;
+    roundNumber: bigint;
+    roundCreatedAt?: Date | null;
+  },
+  db: {
+    greedyRound?: {
+      count?: (args: {
+        where: {
+          game_id: string;
+          created_at: { gte: Date; lt: Date };
+          round_number: { lte: bigint };
+        };
+      }) => Promise<number>;
+    };
+  } = prisma,
+): Promise<number> => {
+  if (typeof db?.greedyRound?.count !== 'function') {
+    return Number(params.roundNumber > 0n ? params.roundNumber : 1n);
+  }
+  const anchor = params.roundCreatedAt ?? new Date();
+  const { from, to } = getLeaderboardDayWindow('today', anchor);
+  const count = await db.greedyRound.count({
+    where: {
+      game_id: params.gameId,
+      created_at: { gte: from, lt: to },
+      round_number: { lte: params.roundNumber },
+    },
+  });
+  return Math.max(1, count);
+};
 
 const RETRYABLE_POSTGRES_CODES = ['40001', '40P01'] as const;
 

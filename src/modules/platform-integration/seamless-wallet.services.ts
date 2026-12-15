@@ -7,6 +7,7 @@ import { ensureWallet } from '@/modules/wallet/wallet.services';
 import { redisClient } from '@/infrastructure/redis/redis.client';
 import { logger } from '@/utils/logger';
 import {
+  PLAYER_WALLET_LOCKED_MESSAGE,
   SeamlessAppConfig,
   SeamlessWalletClient,
 } from './seamless-wallet.client';
@@ -19,12 +20,87 @@ import {
   type SeamlessCreditType,
 } from './seamless-transfer.services';
 
+export type PlayerBettingBlockStatus = {
+  code: 'HOST_WALLET_LOCKED' | 'APP_DISABLED';
+  reason: string;
+};
+
 export type UserWalletContext = {
   isSeamless: boolean;
-  platformApp?: SeamlessAppConfig;
+  platformApp?: SeamlessAppConfig & { status?: string };
   externalUserId?: string;
   localUserId: string;
+  userStatus?: string;
 };
+
+// Short-lived caches of host-reported lock state per player. The balance
+// endpoint may report a lock flag; a debit refused as "locked" is the other
+// source (Kotha live only reveals the lock at debit time). They are kept apart
+// so a balance read without lock fields never clears a debit-time lock.
+const BALANCE_LOCK_TTL_MS = 60_000;
+const DEBIT_LOCK_TTL_MS = 30_000;
+type LockEntry = { reason: string; expiresAt: number };
+const hostBalanceLockCache = new Map<string, LockEntry>();
+const hostDebitLockCache = new Map<string, LockEntry>();
+
+const setLock = (
+  cache: Map<string, LockEntry>,
+  userId: string,
+  locked: boolean,
+  reason: string | null,
+  ttlMs: number,
+): void => {
+  if (!locked) {
+    cache.delete(userId);
+    return;
+  }
+  cache.set(userId, {
+    reason: reason || PLAYER_WALLET_LOCKED_MESSAGE,
+    expiresAt: Date.now() + ttlMs,
+  });
+};
+
+const readLock = (cache: Map<string, LockEntry>, userId: string): string | null => {
+  const entry = cache.get(userId);
+  if (!entry) return null;
+  if (entry.expiresAt > Date.now()) return entry.reason;
+  cache.delete(userId);
+  return null;
+};
+
+export function recordHostBalanceLockState(
+  userId: string,
+  locked: boolean,
+  reason: string | null = PLAYER_WALLET_LOCKED_MESSAGE,
+): void {
+  setLock(hostBalanceLockCache, userId, locked, reason, BALANCE_LOCK_TTL_MS);
+}
+
+export function recordHostDebitLockState(
+  userId: string,
+  locked: boolean,
+  reason: string | null = PLAYER_WALLET_LOCKED_MESSAGE,
+): void {
+  setLock(hostDebitLockCache, userId, locked, reason, DEBIT_LOCK_TTL_MS);
+}
+
+export async function getPlayerBettingBlockStatus(
+  userId: string,
+): Promise<PlayerBettingBlockStatus | null> {
+  const context = await getUserWalletContext(userId);
+  if (
+    context.userStatus === 'disabled' ||
+    context.platformApp?.status === 'disabled'
+  ) {
+    return {
+      code: 'APP_DISABLED',
+      reason: 'Betting is disabled for this account.',
+    };
+  }
+  const reason =
+    readLock(hostDebitLockCache, userId) ?? readLock(hostBalanceLockCache, userId);
+  return reason ? { code: 'HOST_WALLET_LOCKED', reason } : null;
+}
 
 // Small in-memory cache of each player's wallet mode / host app.
 // Bounded (oldest entries evicted first) and short-lived, and cleared when an
@@ -67,6 +143,7 @@ export async function getUserWalletContext(
     select: {
       id: true,
       external_user_id: true,
+      status: true,
       platform_app: {
         select: {
           id: true,
@@ -77,6 +154,7 @@ export async function getUserWalletContext(
           wallet_base_url: true,
           signing_secret: true,
           signing_secret_previous: true,
+          status: true,
         },
       },
     },
@@ -86,6 +164,8 @@ export async function getUserWalletContext(
     const context: UserWalletContext = {
       isSeamless: false,
       localUserId: userId,
+      userStatus: user?.status,
+      platformApp: user?.platform_app ?? undefined,
     };
     cacheUserContext(userId, context);
     return context;
@@ -96,6 +176,7 @@ export async function getUserWalletContext(
     platformApp: user.platform_app,
     externalUserId: user.external_user_id,
     localUserId: userId,
+    userStatus: user.status,
   };
 
   cacheUserContext(userId, context);
@@ -122,10 +203,23 @@ export async function syncSeamlessUserBalance(userId: string): Promise<bigint> {
   }
 
   const wallet = await ensureWallet(userId);
-  const remoteBalance = await SeamlessWalletClient.getRemoteBalance(
-    context.platformApp,
-    context.externalUserId,
-  );
+  let remoteBalance: bigint;
+  if (typeof SeamlessWalletClient.getRemoteWalletInfo === 'function') {
+    const info = await SeamlessWalletClient.getRemoteWalletInfo(
+      context.platformApp,
+      context.externalUserId,
+    );
+    recordHostBalanceLockState(userId, info.locked, info.lockReason);
+    if (info.locked && info.balance === 0n && wallet.balance > 0n) {
+      return wallet.balance;
+    }
+    remoteBalance = info.balance;
+  } else {
+    remoteBalance = await SeamlessWalletClient.getRemoteBalance(
+      context.platformApp,
+      context.externalUserId,
+    );
+  }
 
   // While a debit or credit for this player is still in flight the host and
   // local figures legitimately differ; overwriting now would lose it.
@@ -185,21 +279,13 @@ const BET_LOCK_POLL_MS = 15;
 const RELEASE_LOCK_SCRIPT =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 
-/**
- * Runs a seamless player's bet transaction one at a time per player.
- * Simultaneous bets of the same player collided in the serializable
- * transaction after the host had already taken the coins, and were reversed.
- *
- * The host debit is already taken when this runs, so it never refuses a bet:
- * if Redis is down or the wait runs out, the transaction runs unlocked
- * (the previous behaviour). No-op when nothing was pre-debited.
- */
-export async function withSeamlessBetLock<T>(
+const inProcessPlayerChains = new Map<string, Promise<unknown>>();
+
+async function runWithRedisPlayerLock<T>(
   userId: string,
-  prepaid: PrepaidSeamlessDebit | null,
   fn: () => Promise<T>,
 ): Promise<T> {
-  if (!prepaid || !redisClient.isReady) return fn();
+  if (!redisClient?.isReady) return fn();
 
   const key = `lock:seamless-bet:${userId}`;
   const token = randomUUID();
@@ -237,6 +323,45 @@ export async function withSeamlessBetLock<T>(
 }
 
 /**
+ * Serializes all bet attempts (pre-debit + DB transaction) for a single player
+ * so concurrent double-clicks or retries never race host debits or exposure checks.
+ */
+export async function withPlayerBetLock<T>(
+  userId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previous = inProcessPlayerChains.get(userId) ?? Promise.resolve();
+  const next = previous
+    .catch(() => undefined)
+    .then(() => runWithRedisPlayerLock(userId, fn));
+  const tracked = next.finally(() => {
+    if (inProcessPlayerChains.get(userId) === tracked) {
+      inProcessPlayerChains.delete(userId);
+    }
+  });
+  inProcessPlayerChains.set(userId, tracked);
+  return next;
+}
+
+/**
+ * Runs a seamless player's bet transaction one at a time per player.
+ * Simultaneous bets of the same player collided in the serializable
+ * transaction after the host had already taken the coins, and were reversed.
+ *
+ * The host debit is already taken when this runs, so it never refuses a bet:
+ * if Redis is down or the wait runs out, the transaction runs unlocked
+ * (the previous behaviour). No-op when nothing was pre-debited.
+ */
+export async function withSeamlessBetLock<T>(
+  userId: string,
+  prepaid: PrepaidSeamlessDebit | null,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!prepaid || !redisClient.isReady) return fn();
+  return runWithRedisPlayerLock(userId, fn);
+}
+
+/**
  * Takes the host-wallet debit for a bet BEFORE the serializable bet
  * transaction, so no HTTP call ever runs while the transaction holds the
  * round lock (host debit + lookup can take ~12s, the transaction times out
@@ -257,6 +382,14 @@ export async function preDebitSeamlessBet(params: {
   clientRequestId: string;
 }): Promise<PrepaidSeamlessDebit | null> {
   const context = await getUserWalletContext(params.userId);
+  if (context.userStatus === 'disabled' || context.platformApp?.status === 'disabled') {
+    throw new AppError(
+      httpStatus.FORBIDDEN,
+      'Betting is disabled for this account.',
+      undefined,
+      'APP_DISABLED',
+    );
+  }
   if (!context.isSeamless || !context.platformApp || !context.externalUserId) return null;
 
   // A retried/duplicate request is answered from its idempotency record
@@ -272,6 +405,50 @@ export async function preDebitSeamlessBet(params: {
     select: { id: true },
   });
   if (replay) return null;
+
+  const idempotencyKey = seamlessKeys.betDebit(params.betId);
+
+  // If a prior attempt with the same deterministic betId timed out after the
+  // host already debited the coins, recover that debit instead of double-charging.
+  if (typeof prisma.seamlessWalletTransfer?.findUnique === 'function') {
+    const existingTransfer = await prisma.seamlessWalletTransfer.findUnique({
+      where: { idempotency_key: idempotencyKey },
+      select: {
+        status: true,
+        host_confirmed_at: true,
+        host_balance_after: true,
+        host_tx_id: true,
+      },
+    });
+    if (existingTransfer) {
+      // A retry of an attempt that was already closed (refused, voided by the
+      // reconciler, or refunded) must never send the same debit again: the
+      // journal row could no longer track it and wallet/ledger would diverge.
+      if (existingTransfer.status !== 'pending') {
+        throw new AppError(
+          httpStatus.CONFLICT,
+          'This bet attempt was already closed without a bet. Please place the bet again.',
+          undefined,
+          'DUPLICATE',
+        );
+      }
+      if (existingTransfer.host_confirmed_at) {
+        return {
+          idempotencyKey,
+          balanceAfter: existingTransfer.host_balance_after ?? undefined,
+          txId: existingTransfer.host_tx_id ?? undefined,
+        };
+      }
+      const lookup = await SeamlessWalletClient.checkRemoteTransaction(
+        context.platformApp,
+        idempotencyKey,
+      );
+      if (lookup.status === 'FOUND') {
+        await markSeamlessDebitHostConfirmed(idempotencyKey, {});
+        return { idempotencyKey };
+      }
+    }
+  }
 
   // Cheap, lock-free checks so bets the transaction would refuse are never
   // debited and then refunded. The transaction still re-checks everything
@@ -307,6 +484,7 @@ export async function preDebitSeamlessBet(params: {
           AND transfer.round_id = game_round.id
           AND transfer.direction = 'debit'
           AND transfer.status = 'pending'
+          AND transfer.idempotency_key <> ${idempotencyKey}
           AND NOT EXISTS (
             SELECT 1 FROM ${Prisma.raw(tables.bets)} AS done
              WHERE done.id = transfer.reference_id
@@ -332,7 +510,6 @@ export async function preDebitSeamlessBet(params: {
     throw new AppError(httpStatus.BAD_REQUEST, 'Maximum round bet limit exceeded');
   }
 
-  const idempotencyKey = seamlessKeys.betDebit(params.betId);
   await journalSeamlessDebit({
     idempotency_key: idempotencyKey,
     platform_app_id: context.platformApp.id,
@@ -354,16 +531,22 @@ export async function preDebitSeamlessBet(params: {
       roundId: params.roundId,
     });
   } catch (error) {
-    // 400 INSUFFICIENT_BALANCE / 403 WALLET_FROZEN are definitive refusals;
-    // anything else stays pending for the reconciler.
+    // 400 / 403 refusals (insufficient balance, locked wallet/diamonds, invalid user)
+    // are definitive refusals: void the journal row immediately so it never clogs in_flight.
     if (
       error instanceof AppError &&
       (error.statusCode === httpStatus.BAD_REQUEST || error.statusCode === httpStatus.FORBIDDEN)
     ) {
       await markSeamlessDebitRejected(idempotencyKey, error.message).catch(() => undefined);
     }
+    if (error instanceof AppError && error.code === 'HOST_WALLET_LOCKED') {
+      recordHostDebitLockState(params.userId, true, error.message);
+    }
     throw error;
   }
+  // A successful debit proves the host wallet is unlocked.
+  recordHostBalanceLockState(params.userId, false);
+  recordHostDebitLockState(params.userId, false);
   await markSeamlessDebitHostConfirmed(idempotencyKey, debitResult);
   return { idempotencyKey, balanceAfter: debitResult.balanceAfter, txId: debitResult.txId };
 }

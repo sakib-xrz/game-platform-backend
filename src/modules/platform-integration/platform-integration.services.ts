@@ -19,7 +19,10 @@ import {
 } from '@/modules/wallet/wallet.services';
 import { signPlayerToken, verifyPlayerToken } from '@/utils/player-token';
 import { SeamlessWalletClient } from './seamless-wallet.client';
-import { syncSeamlessUserBalance } from './seamless-wallet.services';
+import {
+  recordHostBalanceLockState,
+  syncSeamlessUserBalance,
+} from './seamless-wallet.services';
 import {
   findPlatformAppByIdentifier,
   playerTokenSecrets,
@@ -619,14 +622,28 @@ const verifySession = async (body: VerifySessionBody) => {
 
   // 4. Ensure wallet & sync balance
   let balance = 0n;
+  let walletLocked = false;
+  let walletLockReason: string | null = null;
   if (app.wallet_mode === 'seamless') {
     try {
-      balance = await SeamlessWalletClient.getRemoteBalance(app, externalUserId);
+      if (typeof SeamlessWalletClient.getRemoteWalletInfo === 'function') {
+        const info = await SeamlessWalletClient.getRemoteWalletInfo(app, externalUserId);
+        balance = info.balance;
+        walletLocked = info.locked;
+        walletLockReason = info.lockReason;
+        recordHostBalanceLockState(user.id, info.locked, info.lockReason);
+      } else {
+        balance = await SeamlessWalletClient.getRemoteBalance(app, externalUserId);
+      }
       const wallet = await ensureWallet(user.id);
-      await prisma.wallet.update({
-        where: { id: wallet.id },
-        data: { balance, version: { increment: 1 } },
-      });
+      if (walletLocked && balance === 0n && wallet.balance > 0n) {
+        balance = wallet.balance;
+      } else {
+        await prisma.wallet.update({
+          where: { id: wallet.id },
+          data: { balance, version: { increment: 1 } },
+        });
+      }
     } catch (err: any) {
       // Host app unreachable during boot: fall back to the cached wallet
       // balance, but make the failure visible instead of silently showing it.
@@ -651,6 +668,8 @@ const verifySession = async (body: VerifySessionBody) => {
     balance: balance.toString(),
     currency: DEFAULT_CURRENCY_CODE,
     wallet_mode: app.wallet_mode,
+    wallet_locked: walletLocked,
+    wallet_lock_reason: walletLockReason,
     app_key: app.app_key || app.package_name,
     app_name: app.app_name,
   };
