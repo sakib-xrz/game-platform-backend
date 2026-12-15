@@ -368,6 +368,7 @@ describe('public snapshot query contract', () => {
         {
           round_id: 'greedy-round',
           user_id: 'nasim',
+          option_version_id: winning_option.id,
           _sum: { amount: 3000n },
           _count: { _all: 2 },
           _min: { accepted_at: new Date(1_000) },

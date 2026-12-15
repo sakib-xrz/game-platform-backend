@@ -118,10 +118,15 @@ export const loadDailyRoom = async (
 ): Promise<bigint> => {
   const rows = await db.$queryRaw<Array<{ profit: string; pending: string }>>(Prisma.sql`
     SELECT
-      COALESCE((
+      (COALESCE((
         SELECT SUM(total_wagered - total_paid_out) FROM daily_game_house_stats
         WHERE game_code = ${game_code} AND stat_date = ${stat_date}
-      ), 0)::text AS profit,
+      ), 0)
+      -- Special rounds never use up (or add to) the daily loss room.
+      - COALESCE((
+        SELECT SUM(total_wagered - total_paid_out) FROM house_special_round_daily_stats
+        WHERE game_code = ${game_code} AND stat_date = ${stat_date}
+      ), 0))::text AS profit,
       COALESCE((
         SELECT SUM(GREATEST(0, (reserved_payout - actual_payout) - (reserved_stake - actual_stake)))
         FROM house_outcome_plan_rounds

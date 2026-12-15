@@ -34,6 +34,7 @@ describe('getGreedyTopWinnersByRound', () => {
       {
         round_id: 'round-1',
         user_id: 'bot-heavy',
+        option_version_id: 'opt-ham',
         _sum: { amount: 50_000n },
         _count: { _all: 5 },
         _min: { accepted_at: new Date(1_000) },
@@ -41,6 +42,7 @@ describe('getGreedyTopWinnersByRound', () => {
       {
         round_id: 'round-1',
         user_id: 'human-winner',
+        option_version_id: 'opt-ham',
         _sum: { amount: 1_000n },
         _count: { _all: 1 },
         _min: { accepted_at: new Date(2_000) },
@@ -50,9 +52,7 @@ describe('getGreedyTopWinnersByRound', () => {
     const winners_by_round = await getGreedyTopWinnersByRound([
       {
         round_id: 'round-1',
-        winning_option_id: 'opt-ham',
-        payout_numerator: 25n,
-        payout_denominator: 1n,
+        winners: [{ option_id: 'opt-ham', payout_numerator: 25n, payout_denominator: 1n }],
       },
     ]);
 

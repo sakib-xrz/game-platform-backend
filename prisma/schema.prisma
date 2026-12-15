@@ -488,20 +488,28 @@ model GreedyRound {
 model GreedyRoundResult {
   id                        String    @id @default(cuid())
   round_id                  String    @unique
-  winning_option_version_id String
+  /// Null only for a special round (special_type is set instead).
+  winning_option_version_id String?
   algorithm_version         String
   config_version_id         String
   entropy_digest            String
   audit_hash                String
   generated_at              DateTime  @default(now())
   revealed_at               DateTime?
+  /// Special round (e.g. SALAD, PIZZA, FRUITS, JACKPOT); null for a normal round.
+  special_type              String?
+  /// Option versions that win in this special round, fixed when the result was drawn.
+  special_option_ids        String[]  @default([])
+  /// Per-round chance of this special type when it was drawn, in parts per billion.
+  special_probability_ppb   Int?
 
   round          GreedyRound           @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  winning_option GreedyOptionVersion   @relation("winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
+  winning_option GreedyOptionVersion?  @relation("winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
   config_version GreedyConfigVersion   @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
   settlements    GreedyBetSettlement[]
 
   @@index([generated_at])
+  @@index([special_type, generated_at])
   @@map("greedy_round_results")
 }
 
@@ -1188,20 +1196,28 @@ model GreedyClassicRound {
 model GreedyClassicRoundResult {
   id                        String    @id @default(cuid())
   round_id                  String    @unique
-  winning_option_version_id String
+  /// Null only for a special round (special_type is set instead).
+  winning_option_version_id String?
   algorithm_version         String
   config_version_id         String
   entropy_digest            String
   audit_hash                String
   generated_at              DateTime  @default(now())
   revealed_at               DateTime?
+  /// Special round (e.g. SALAD, PIZZA, FRUITS, JACKPOT); null for a normal round.
+  special_type              String?
+  /// Option versions that win in this special round, fixed when the result was drawn.
+  special_option_ids        String[]  @default([])
+  /// Per-round chance of this special type when it was drawn, in parts per billion.
+  special_probability_ppb   Int?
 
   round          GreedyClassicRound           @relation(fields: [round_id], references: [id], onDelete: Restrict)
-  winning_option GreedyClassicOptionVersion   @relation("greedy_classic_winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
+  winning_option GreedyClassicOptionVersion?  @relation("greedy_classic_winning_option", fields: [winning_option_version_id], references: [id], onDelete: Restrict)
   config_version GreedyClassicConfigVersion   @relation(fields: [config_version_id], references: [id], onDelete: Restrict)
   settlements    GreedyClassicBetSettlement[]
 
   @@index([generated_at])
+  @@index([special_type, generated_at])
   @@map("greedy_classic_round_results")
 }
 
@@ -2007,4 +2023,51 @@ model HouseOutcomePlanDailyStat {
 
   @@id([game_code, stat_date])
   @@map("house_outcome_plan_daily_stats")
+}
+
+/// Admin settings of one special round type in one game (Greedy SALAD/PIZZA,
+/// Monk Wheel FRUITS/JACKPOT). A missing row means the built-in defaults.
+model SpecialRoundConfig {
+  id                String   @id @default(cuid())
+  game_code         String
+  special_type      String
+  /// Average number of times per day (fractional allowed; 0 = off).
+  expected_per_day  Float
+  /// Option codes that win when this special lands.
+  option_codes      String[]
+  updated_by        String?
+  created_at        DateTime @default(now())
+  updated_at        DateTime @updatedAt
+
+  @@unique([game_code, special_type])
+  @@map("special_round_configs")
+}
+
+/// Demo/staging-only "next round = <special>" trigger, consumed by exactly one round.
+model SpecialRoundManualTrigger {
+  id                String    @id @default(cuid())
+  game_code         String
+  special_type      String
+  created_by        String?
+  created_at        DateTime  @default(now())
+  consumed_round_id String?   @unique
+  consumed_at       DateTime?
+
+  @@index([game_code, consumed_round_id, created_at])
+  @@map("special_round_manual_triggers")
+}
+
+/// Real-player money of special rounds per business day and type. Reports
+/// count these rounds as usual; profit/loss steering leaves them out.
+model HouseSpecialRoundDailyStat {
+  game_code      String
+  stat_date      String
+  special_type   String
+  rounds         Int      @default(0)
+  total_wagered  BigInt   @default(0)
+  total_paid_out BigInt   @default(0)
+  updated_at     DateTime @default(now())
+
+  @@id([game_code, stat_date, special_type])
+  @@map("house_special_round_daily_stats")
 }

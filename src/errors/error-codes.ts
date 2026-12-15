@@ -216,6 +216,8 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
   [/^A player has already spent the coins that would be taken back$/, 'PURGE_PLAYER_SPENT'],
 
   [/^(Approval threshold cannot be negative|Invalid launch path|Query param "app" is required)$/, 'VALIDATION_FAILED'],
+  [/^(Unknown special type for this game)$/, 'VALIDATION_FAILED'],
+  [/^(Only a super admin can trigger a special round|Manual special rounds are switched off on this server)$/, 'PERMISSION_DENIED'],
 ];
 
 /** Code for a known message, or undefined. */

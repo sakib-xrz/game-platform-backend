@@ -30,6 +30,7 @@ import {
 } from '@/modules/game-bot/bot-identity';
 import { getPagination } from '@/utils/pagination';
 import { sha256 } from '@/utils/hash';
+import { publicSpecial, specialPseudoOption } from '@/modules/special-rounds/special-round.results';
 import { toJsonSafe } from '@/utils/json-safe';
 import {
   GREEDY_CLASSIC_CURRENCY_CODE,
@@ -111,6 +112,8 @@ const publicResultSelect = {
   generated_at: true,
   revealed_at: true,
   winning_option: { select: publicOptionSelect },
+  special_type: true,
+  special_option_ids: true,
 } satisfies Prisma.GreedyClassicRoundResultSelect;
 
 const requestHash = (payload: PlaceBetBody): string =>
@@ -129,16 +132,24 @@ type ResultWithWinningOption = {
     id: string;
     payout_numerator: bigint;
     payout_denominator: bigint;
-  };
+  } | null;
+  special_type: string | null;
+  special_option_ids: string[];
 };
 
 const toLeaderboardTarget = (
   result: ResultWithWinningOption,
 ): GreedyClassicLeaderboardTarget => ({
   round_id: result.round_id,
-  winning_option_id: result.winning_option.id,
-  payout_numerator: result.winning_option.payout_numerator,
-  payout_denominator: result.winning_option.payout_denominator,
+  winners: result.winning_option
+    ? [{
+        option_id: result.winning_option.id,
+        payout_numerator: result.winning_option.payout_numerator,
+        payout_denominator: result.winning_option.payout_denominator,
+      }]
+    : [],
+  // Special round: the leaderboard loads the group's own multipliers.
+  special_option_ids: result.special_type ? result.special_option_ids : undefined,
 });
 
 const decorateResult = <T extends ResultWithWinningOption>(
@@ -148,7 +159,10 @@ const decorateResult = <T extends ResultWithWinningOption>(
   if (!result) return null;
   return {
     ...result,
-    winning_option: withPayoutMultiplier(result.winning_option),
+    winning_option: withPayoutMultiplier(
+      result.winning_option ?? specialPseudoOption('greedy-classic', result.special_type ?? ''),
+    ),
+    special: publicSpecial('greedy-classic', result),
     top_winners,
   };
 };
@@ -442,13 +456,19 @@ const getSnapshot = async (user_id: string) => {
           chip_values: public_current_config!.chip_values,
           bettors,
           winning_option_index:
-            current_result &&
+            current_result?.winning_option &&
             (current_round.status === GreedyClassicRoundStatus.drawing ||
               result_is_public)
               ? winningOptionIndex(
                   public_current_config!.options,
                   current_result.winning_option.id,
                 )
+              : null,
+          // From drawing onward (like the stop index): which corner the draw lands on.
+          special:
+            current_result &&
+            (current_round.status === GreedyClassicRoundStatus.drawing || result_is_public)
+              ? publicSpecial('greedy-classic', current_result)
               : null,
           result: result_is_public
             ? decorateResult(

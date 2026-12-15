@@ -32,6 +32,7 @@ import {
 } from '@/modules/game-bot/profit-steering.service';
 import { loadPlanStatsForDates } from './outcome-plan.service';
 import { pickFairWinner, rtpPctToBps } from './fair-outcome';
+import { loadSpecialStatsForDates } from '@/modules/special-rounds/special-round.stats';
 import { WIN_STYLE_SHAPE, balanceRtpBps, balanceRtpPct, type HouseBalanceConfig } from './house-balance';
 import { loadGlobalLossRoom, loadHouseBalanceConfig, loadPacing, recordInflightLoss } from './house-balance.service';
 
@@ -121,16 +122,18 @@ const selectFairRoundWinner = async (
 ): Promise<RoundWinner> => {
   const stat_date = getTodayDateString();
   const human_user_ids = [...new Set(input.bets.filter((bet) => !bet.is_bot).map((bet) => bet.user_id))];
-  const [game_room, today_full, today_plan, win_targets, global_room, pacing] = await Promise.all([
+  const [game_room, today_full, today_plan, today_special, win_targets, global_room, pacing] = await Promise.all([
     loadDailyRoom(input.game_code, stat_date, config.max_daily_loss_coins),
     getDailyHouseStat(input.game_code, stat_date),
     loadPlanStatsForDates(input.game_code, [stat_date]),
+    loadSpecialStatsForDates(input.game_code, [stat_date]),
     // The balance system has no per-player rules: admin win targets are ignored.
     balance ? Promise.resolve([]) : loadActiveWinTargets(human_user_ids, input.game_code),
     balance ? loadGlobalLossRoom(balance, input.game_code) : Promise.resolve(null),
     balance && balance.rtp_override_pct === null ? loadPacing(balance) : Promise.resolve(null),
   ]);
-  const today = withoutPlanRounds(today_full, today_plan);
+  // Plan rounds and special rounds are left out, so neither is clawed back.
+  const today = withoutPlanRounds(withoutPlanRounds(today_full, today_plan), today_special);
   const big_wins = BIG_WINS_MULTIPLIER[config.big_wins_mode] ?? BIG_WINS_MULTIPLIER.balanced;
   // The balance system has no fixed maximum win unless the admin turns the round cap on.
   const round_cap = balance && !balance.use_round_cap ? 0n : (roundPayoutCap(config) * big_wins.numerator) / big_wins.denominator;

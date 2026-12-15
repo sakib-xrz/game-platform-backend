@@ -10,6 +10,16 @@ const parsePositiveInt = (
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+const parseNonNegativeNumber = (
+  value: string | undefined,
+  fallback: number,
+): number => {
+  const parsed = Number(value);
+  return value !== undefined && value.trim() !== '' && Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : fallback;
+};
+
 const KNOWN_NODE_ENVS = new Set(['development', 'production', 'test']);
 const raw_node_env = process.env.NODE_ENV || 'development';
 if (!KNOWN_NODE_ENVS.has(raw_node_env)) {
@@ -104,6 +114,29 @@ const config = {
     process.env.OPS_ALERT_WEBHOOK_MAX_ATTEMPTS,
     4,
   ),
+  /**
+   * Daily special rounds. Each round draws independently: the admin's
+   * "expected per day" divided by the game's observed rounds per day.
+   */
+  special_rounds: {
+    /** Highest "expected per day" an admin may set for one special type. */
+    max_expected_per_day: parseNonNegativeNumber(process.env.SPECIAL_ROUND_MAX_EXPECTED_PER_DAY, 48),
+    /** Admin warning when a special adds more than this % of stake to any option's return. */
+    rtp_warning_pct: parseNonNegativeNumber(process.env.SPECIAL_ROUND_RTP_WARNING_PCT, 2),
+    /** Recent rounds used to measure the game's real round cycle. */
+    cycle_sample_rounds: parsePositiveInt(process.env.SPECIAL_ROUND_CYCLE_SAMPLE_ROUNDS, 300),
+    /** Fewer observed rounds than this falls back to the config's phase durations. */
+    cycle_min_samples: parsePositiveInt(process.env.SPECIAL_ROUND_CYCLE_MIN_SAMPLES, 20),
+    /** How long a measured rounds-per-day figure is reused. */
+    cycle_cache_ms: parsePositiveInt(process.env.SPECIAL_ROUND_CYCLE_CACHE_MS, 10 * 60 * 1000),
+    /**
+     * "Next round = special" test trigger. Off in production unless
+     * SPECIAL_ROUND_MANUAL_TRIGGER=true; super admins only, always audited.
+     */
+    manual_trigger_enabled:
+      (process.env.SPECIAL_ROUND_MANUAL_TRIGGER ?? (raw_node_env === 'production' ? 'false' : 'true'))
+        .toLowerCase() === 'true',
+  },
   cloudflareR2: {
     account_id: process.env.CLOUDFLARE_R2_ACCOUNT_ID || '',
     access_key_id: process.env.CLOUDFLARE_R2_ACCESS_KEY_ID || '',

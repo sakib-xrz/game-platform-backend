@@ -3,6 +3,7 @@ import { Prisma } from '@/generated/prisma/client';
 import prisma from '@/lib/prisma';
 import { isBotUserIdSync } from '@/modules/game-bot/bot-identity';
 import type { BiasedBetStake, BiasedOption } from '@/modules/game-bot/biased-outcome';
+import { loadSpecialStatsForDates } from '@/modules/special-rounds/special-round.stats';
 import { logger } from '@/utils/logger';
 import { businessDateString, dateRangeEndingAt } from '@/utils/business-date';
 import { recordWinTargetProgress } from './player-win-target';
@@ -460,11 +461,19 @@ const decideSteering = async (
   const today = getTodayDateString();
   // The daily loss limit counts every round. The profit targets leave out
   // rounds decided by a plan, or a planned loss would be clawed back here.
-  const fullTodayStat = await getDailyHouseStat(input.game_code, today);
+  // Special rounds are left out of every steering figure (they are paid as
+  // drawn and never compensated for); reports still count them.
+  const fullTodayStat = withoutPlanRounds(
+    await getDailyHouseStat(input.game_code, today),
+    await loadSpecialStatsForDates(input.game_code, [today]),
+  );
   const todayStat = withoutPlanRounds(fullTodayStat, await loadPlanStatsForDates(input.game_code, [today]));
   const weeklyStat = withoutPlanRounds(
-    await getRolling7DayHouseStat(input.game_code, today),
-    await loadPlanStatsForDates(input.game_code, dateRangeEndingAt(today, 7)),
+    withoutPlanRounds(
+      await getRolling7DayHouseStat(input.game_code, today),
+      await loadPlanStatsForDates(input.game_code, dateRangeEndingAt(today, 7)),
+    ),
+    await loadSpecialStatsForDates(input.game_code, dateRangeEndingAt(today, 7)),
   );
 
   const human_bets = input.bets.filter((b) => !b.is_bot);

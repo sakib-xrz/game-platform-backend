@@ -31,6 +31,17 @@ import {
 } from '@/modules/greedy/greedy.utils';
 import { secureRandomBigIntBelow } from '@/utils/crypto-rng';
 import { sha256 } from '@/utils/hash';
+import { claimSpecialTrigger, decideSpecialRound, type SpecialDecision } from '@/modules/special-rounds/special-round.service';
+import { specialWinnerToken } from '@/modules/special-rounds/special-round.engine';
+import { allocateSpecialRoundPayouts } from '@/modules/special-rounds/special-round.engine';
+import {
+  SPECIAL_ALGORITHM_VERSION,
+  loadSpecialWinners,
+  publicSpecial,
+  specialPseudoOption,
+} from '@/modules/special-rounds/special-round.results';
+import { recordSpecialRoundMoney, recordSpecialRoundSettled } from '@/modules/special-rounds/special-round.stats';
+import { getTodayDateString } from '@/modules/game-bot/profit-steering.service';
 import { logger } from '@/utils/logger';
 import { selectRoundWinner } from '@/modules/game-bot/select-round-winner';
 import { finishPlanRound, reservePlanRound, withFreshPlanDecision } from '@/modules/game-bot/outcome-plan.service';
@@ -225,6 +236,60 @@ const lockRound = async (round_id: string): Promise<void> => {
   if (locked_at) await cacheRound(round_id);
 };
 
+const saveSpecialResult = async (
+  round: { id: string; config_version_id: string },
+  special: SpecialDecision,
+  generated_at: Date,
+): Promise<void> => {
+  const audit_hash = sha256([
+    round.id,
+    round.config_version_id,
+    specialWinnerToken(special.special_type, special.option_ids),
+    SPECIAL_ALGORITHM_VERSION,
+    special.entropy_digest,
+    generated_at.toISOString(),
+  ].join('|'));
+  await withSerializableRetry(async (tx) => {
+    const current = await tx.greedyRound.findUnique({ where: { id: round.id }, include: { result: true } });
+    if (!current || current.status !== GreedyRoundStatus.betting_locked || current.result) return;
+    await claimSpecialTrigger(tx, special, round.id);
+    await tx.greedyRoundResult.create({
+      data: {
+        round_id: round.id,
+        winning_option_version_id: null,
+        special_type: special.special_type,
+        special_option_ids: special.option_ids,
+        special_probability_ppb: special.probability_ppb,
+        algorithm_version: SPECIAL_ALGORITHM_VERSION,
+        config_version_id: round.config_version_id,
+        entropy_digest: special.entropy_digest,
+        audit_hash,
+        generated_at,
+      },
+    });
+    await tx.greedyRound.update({
+      where: { id: round.id },
+      data: { status: GreedyRoundStatus.result_ready, result_generated_at: generated_at },
+    });
+  });
+  logger.info('special_round_drawn', { game_code: 'greedy', round_id: round.id, special_type: special.special_type, source: special.source });
+};
+
+/** Winning options (with their own multipliers) of a stored result. */
+const resultWinners = async (
+  result: { winning_option_version_id: string | null; special_option_ids: string[] },
+  db: Prisma.TransactionClient | typeof prisma = prisma,
+) => {
+  if (result.winning_option_version_id) {
+    const option = await db.greedyOptionVersion.findUniqueOrThrow({
+      where: { id: result.winning_option_version_id },
+      select: { id: true, payout_numerator: true, payout_denominator: true },
+    });
+    return [{ option_id: option.id, payout_numerator: option.payout_numerator, payout_denominator: option.payout_denominator }];
+  }
+  return loadSpecialWinners('greedy', result.special_option_ids, db);
+};
+
 const generateResult = async (round_id: string): Promise<void> => {
   const round = await prisma.greedyRound.findUnique({
     where: { id: round_id },
@@ -250,6 +315,18 @@ const generateResult = async (round_id: string): Promise<void> => {
   }
 
   const options = round.config_version.options;
+  // One independent draw per round: special rounds bypass the profit/loss
+  // selection entirely (it can neither block nor reshape them).
+  const special: SpecialDecision | null = await decideSpecialRound({
+    game_code: 'greedy',
+    round_id: round.id,
+    options,
+  });
+  if (special) {
+    await saveSpecialResult(round, special, database_now);
+    await cacheRound(round_id);
+    return;
+  }
   const policy = await getGameBotPolicy('greedy');
   const round_bets = await loadGreedyRoundBets(round.id);
   const biased = await selectRoundWinner({
@@ -326,10 +403,11 @@ const startDrawing = async (round_id: string): Promise<void> => {
   const result_reveal_at = new Date(
     drawing_started_at.getTime() + round.config_version.drawing_duration_ms,
   );
-  const winning_option_index = winningOptionIndex(
-    round.config_version.options,
-    round.result.winning_option_version_id,
-  );
+  // A special round has no single option to stop on: clients land on the corner label.
+  const winning_option_index = round.result.winning_option_version_id
+    ? winningOptionIndex(round.config_version.options, round.result.winning_option_version_id)
+    : null;
+  const special = publicSpecial('greedy', round.result);
   const transitioned = await withSerializableRetry(async (tx) => {
     const updated = await tx.greedyRound.updateMany({
       where: { id: round.id, status: GreedyRoundStatus.result_ready },
@@ -354,6 +432,7 @@ const startDrawing = async (round_id: string): Promise<void> => {
           drawing_started_at: drawing_started_at.toISOString(),
           result_reveal_at: result_reveal_at.toISOString(),
           winning_option_index,
+          special,
         },
       },
     });
@@ -386,17 +465,13 @@ const revealResult = async (round_id: string): Promise<void> => {
   if (!database_now || database_now < round.result_reveal_at) return;
 
   const revealed_at = database_now;
-  const winning_option_index = winningOptionIndex(
-    round.config_version.options,
-    round.result.winning_option.id,
-  );
+  const special = publicSpecial('greedy', round.result);
+  const shown_option = round.result.winning_option ?? specialPseudoOption('greedy', round.result.special_type ?? '');
+  const winning_option_index = round.result.winning_option
+    ? winningOptionIndex(round.config_version.options, round.result.winning_option.id)
+    : null;
   const top_winners_by_round = await getGreedyTopWinnersByRound([
-    {
-      round_id: round.id,
-      winning_option_id: round.result.winning_option.id,
-      payout_numerator: round.result.winning_option.payout_numerator,
-      payout_denominator: round.result.winning_option.payout_denominator,
-    },
+    { round_id: round.id, winners: await resultWinners(round.result) },
   ]);
   await withSerializableRetry(async (tx) => {
     const updated = await tx.greedyRound.updateMany({
@@ -418,13 +493,14 @@ const revealResult = async (round_id: string): Promise<void> => {
           phase_seq: greedyPhaseSequence(GreedyRoundStatus.result_revealed),
           winning_option_index,
           winning_option: {
-            id: round.result!.winning_option.id,
-            code: round.result!.winning_option.code,
-            name: round.result!.winning_option.name,
-            image_url: round.result!.winning_option.image_url,
-            payout_numerator: round.result!.winning_option.payout_numerator.toString(),
-            payout_denominator: round.result!.winning_option.payout_denominator.toString(),
+            id: shown_option.id,
+            code: shown_option.code,
+            name: shown_option.name,
+            image_url: shown_option.image_url,
+            payout_numerator: shown_option.payout_numerator.toString(),
+            payout_denominator: shown_option.payout_denominator.toString(),
           },
+          special,
           top_winners: top_winners_by_round.get(round.id) ?? [],
           revealed_at: revealed_at.toISOString(),
           result_ends_at: result_ends_at.toISOString(),
@@ -476,22 +552,19 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
     });
     if (!bets.length) return;
 
-    const winning_bets = bets.filter(
-      (bet) => bet.option_version_id === result.winning_option_version_id,
-    );
-    const winning_bet_count = winning_bets.length;
+    // Normal round: one winning option. Special round: every option of the
+    // winning group, each at its own multiplier. Same allocation either way.
+    const winners = await resultWinners(result, tx);
     const {
+      winning_bet_ids,
       total_winning_stake,
       total_payout,
       payout_by_bet,
-    } = allocateGreedyWinningBetPayouts(
-      winning_bets,
-      result.winning_option.payout_numerator,
-      result.winning_option.payout_denominator,
-    );
+    } = allocateSpecialRoundPayouts(bets, winners);
+    const winning_bet_count = winning_bet_ids.size;
 
     const settlement_rows = bets.map((bet) => {
-      const is_win = bet.option_version_id === result.winning_option_version_id;
+      const is_win = winning_bet_ids.has(bet.id);
       return {
         round_id,
         bet_id: bet.id,
@@ -546,9 +619,21 @@ const settleUser = async (round_id: string, user_id: string): Promise<void> => {
       }
     }
 
+    if (!isBotUserIdSync(user_id) && result.special_type) {
+      // Reports count the special round as usual; the steering leaves it out.
+      await recordSpecialRoundMoney(tx, {
+        game_code: 'greedy',
+        stat_date: getTodayDateString(),
+        special_type: result.special_type,
+        wagered: bets.reduce((sum, b) => sum + b.amount, 0n),
+        paid_out: total_payout,
+      });
+    }
+
     if (!isBotUserIdSync(user_id)) {
       const policy = await getGameBotPolicy('greedy');
-      await applyPlayerRiskAfterRound(
+      // A special win never puts a player into cooling or a jackpot lock.
+      if (result.winning_option) await applyPlayerRiskAfterRound(
         {
           user_id,
           won: total_payout > 0n,
@@ -593,6 +678,10 @@ const settleRoundBatch = async (round_id: string): Promise<void> => {
       });
       if (!updated.count) return false;
       await finishPlanRound(tx, 'greedy', round_id);
+      const settled_result = await tx.greedyRoundResult.findUnique({ where: { round_id }, select: { special_type: true } });
+      if (settled_result?.special_type) {
+        await recordSpecialRoundSettled(tx, { game_code: 'greedy', stat_date: getTodayDateString(), special_type: settled_result.special_type });
+      }
 
       await tx.outboxEvent.create({
         data: {

@@ -15,6 +15,7 @@ import { fetchLatestRounds, hasRoundFilters } from './latest-rounds';
 import { redisClient } from '@/infrastructure/redis/redis.client';
 import { GREEDY_CLASSIC_GAME_CODE, GREEDY_CLASSIC_SOCKET_ROOM } from '@/modules/greedy-classic/greedy-classic.constant';
 import { sha256 } from '@/utils/hash';
+import { specialWinnerToken } from '@/modules/special-rounds/special-round.engine';
 import { deliverOpsWebhook } from '@/modules/admin/admin-webhook';
 import { logger } from '@/utils/logger';
 import { humanOnlyBetUserFilter } from '@/modules/game-bot/admin-bot-filter';
@@ -254,7 +255,7 @@ const listRounds = async (query: OpsRoundListQuery, role?: AdminRole) => {
   if (!hasRoundFilters(query)) {
     // No total count: counting hundreds of thousands of rounds costs more than
     // the page itself, and the console only shows the newest rounds.
-    const rows = await fetchLatestRounds({ prefix: 'greedy_classic' }, game.id, pagination.limit, pagination.skip);
+    const rows = await fetchLatestRounds({ prefix: 'greedy_classic', hasSpecial: true }, game.id, pagination.limit, pagination.skip);
     const total = pagination.skip + rows.length;
     return { items: rows.map((item) => stripEntropy(item as never, role)), total, ...pagination };
   }
@@ -263,7 +264,7 @@ const listRounds = async (query: OpsRoundListQuery, role?: AdminRole) => {
     ...(query.status ? { status: query.status } : {}),
     ...(query.round_number ? { round_number: BigInt(query.round_number) } : {}),
     ...(query.config_version ? { config_version: { version: query.config_version } } : {}),
-    ...(query.winner ? { result: { winning_option: { OR: [{ code: query.winner }, { name: { contains: query.winner, mode: 'insensitive' } }] } } } : {}),
+    ...(query.winner ? { result: { OR: [{ winning_option: { OR: [{ code: query.winner }, { name: { contains: query.winner, mode: 'insensitive' } }] } }, { special_type: query.winner.toUpperCase() }] } } : {}),
     ...(query.from || query.to ? { created_at: { ...(query.from ? { gte: query.from } : {}), ...(query.to ? { lte: query.to } : {}) } } : {}),
   };
   // Parallel, not an interactive transaction: a remote DB plus the old
@@ -276,7 +277,7 @@ const listRounds = async (query: OpsRoundListQuery, role?: AdminRole) => {
         result_generated_at: true, drawing_started_at: true, result_reveal_at: true, settlement_started_at: true,
         settled_at: true, closed_at: true, cancelled_at: true, cancellation_reason: true, created_at: true, updated_at: true,
         config_version: { select: { id: true, version: true } },
-        result: { select: { id: true, algorithm_version: true, entropy_digest: true, audit_hash: true, generated_at: true, revealed_at: true, winning_option: { select: { id: true, code: true, name: true, image_url: true } } } },
+        result: { select: { id: true, algorithm_version: true, entropy_digest: true, audit_hash: true, generated_at: true, revealed_at: true, special_type: true, special_option_ids: true, winning_option: { select: { id: true, code: true, name: true, image_url: true } } } },
       },
     }),
     prisma.greedyClassicRound.count({ where }),
@@ -312,9 +313,11 @@ const verifyRoundResult = async (round_id: string, role?: AdminRole) => {
   if (!round) throw new AppError(httpStatus.NOT_FOUND, 'Round not found');
   if (!round.result) throw new AppError(httpStatus.CONFLICT, 'Round has no immutable result to verify');
   const result = round.result;
-  const expected_hash = sha256([round.id, result.config_version_id, result.winning_option_version_id, result.algorithm_version, result.entropy_digest, result.generated_at.toISOString()].join('|'));
+  // A special result hashes its type and winning group in place of the single option id.
+  const winner_token = result.winning_option_version_id ?? specialWinnerToken(result.special_type ?? '', result.special_option_ids);
+  const expected_hash = sha256([round.id, result.config_version_id, winner_token, result.algorithm_version, result.entropy_digest, result.generated_at.toISOString()].join('|'));
   const privileged = canViewEntropy(role);
-  return { verified: expected_hash === result.audit_hash, round_id: round.id, result_id: result.id, algorithm_version: result.algorithm_version, generated_at: result.generated_at, revealed_at: result.revealed_at, winning_option: result.winning_option, audit_hash: privileged ? result.audit_hash : undefined, expected_hash: privileged ? expected_hash : undefined };
+  return { verified: expected_hash === result.audit_hash, round_id: round.id, result_id: result.id, algorithm_version: result.algorithm_version, generated_at: result.generated_at, revealed_at: result.revealed_at, winning_option: result.winning_option, special_type: result.special_type, special_option_ids: result.special_option_ids, audit_hash: privileged ? result.audit_hash : undefined, expected_hash: privileged ? expected_hash : undefined };
 };
 
 const listRoundBets = async (round_id: string, query: OpsRoundBetsQuery) => {
@@ -472,7 +475,7 @@ const getOverview = async () => {
   const [health, metrics, runtime, recent] = await Promise.all([
     getOperationsHealth(), getMetrics({}),
     prisma.greedyClassicRuntimeState.findFirst({ where: { game: { code: GREEDY_CLASSIC_GAME_CODE } }, include: { current_round: true, active_config_version: { select: { id: true, version: true, status: true } } } }),
-    prisma.greedyClassicRound.findMany({ where: { game: { code: GREEDY_CLASSIC_GAME_CODE } }, orderBy: { round_number: 'desc' }, take: 10, select: { id: true, round_number: true, status: true, result: { select: { winning_option: { select: { code: true, name: true, image_url: true } } } }, _count: { select: { bets: true } } } }),
+    prisma.greedyClassicRound.findMany({ where: { game: { code: GREEDY_CLASSIC_GAME_CODE } }, orderBy: { round_number: 'desc' }, take: 10, select: { id: true, round_number: true, status: true, result: { select: { special_type: true, winning_option: { select: { code: true, name: true, image_url: true } } } }, _count: { select: { bets: true } } } }),
   ]);
   return { health, runtime, metrics, recent_rounds: recent };
 };

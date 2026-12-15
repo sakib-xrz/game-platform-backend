@@ -137,9 +137,15 @@ export const loadMonthFigures = async (now = new Date()): Promise<MonthFigures> 
       COALESCE(SUM(total_paid_out) FILTER (WHERE stat_date = ${business_date}), 0)::text AS today_paid_out,
       COALESCE(SUM(total_wagered) FILTER (WHERE stat_date IN (${Prisma.join(history)})), 0)::text AS history_wagered,
       (COUNT(DISTINCT stat_date) FILTER (WHERE stat_date IN (${Prisma.join(history)}) AND total_wagered > 0))::int AS history_days
-    FROM daily_game_house_stats
-    WHERE game_code <> ${ALL_GAMES_CODE}
-      AND stat_date >= ${history[0]!} AND stat_date <= ${business_date}`);
+    FROM (
+      SELECT stat_date, total_wagered, total_paid_out FROM daily_game_house_stats
+      WHERE game_code <> ${ALL_GAMES_CODE}
+        AND stat_date >= ${history[0]!} AND stat_date <= ${business_date}
+      -- Special rounds are left out of pacing, so they are never clawed back.
+      UNION ALL
+      SELECT stat_date, -total_wagered, -total_paid_out FROM house_special_round_daily_stats
+      WHERE stat_date >= ${history[0]!} AND stat_date <= ${business_date}
+    ) figures`);
   const row = rows[0];
   if (!row) throw new Error('Month figures unavailable');
   const month_wagered = BigInt(row.month_wagered);
@@ -257,14 +263,20 @@ export const loadGlobalLossRoom = async (balance: HouseBalanceConfig, game_code:
   const [rows, inflight] = await Promise.all([
     prisma.$queryRaw<Array<{ today_profit: string; month_profit: string; pending: string }>>(Prisma.sql`
       SELECT
-        COALESCE((
+        (COALESCE((
           SELECT SUM(total_wagered - total_paid_out) FROM daily_game_house_stats
           WHERE game_code <> ${ALL_GAMES_CODE} AND stat_date = ${business_date}
-        ), 0)::text AS today_profit,
-        COALESCE((
+        ), 0) - COALESCE((
+          SELECT SUM(total_wagered - total_paid_out) FROM house_special_round_daily_stats
+          WHERE stat_date = ${business_date}
+        ), 0))::text AS today_profit,
+        (COALESCE((
           SELECT SUM(total_wagered - total_paid_out) FROM daily_game_house_stats
           WHERE game_code <> ${ALL_GAMES_CODE} AND stat_date >= ${month_start} AND stat_date <= ${business_date}
-        ), 0)::text AS month_profit,
+        ), 0) - COALESCE((
+          SELECT SUM(total_wagered - total_paid_out) FROM house_special_round_daily_stats
+          WHERE stat_date >= ${month_start} AND stat_date <= ${business_date}
+        ), 0))::text AS month_profit,
         COALESCE((
           SELECT SUM(GREATEST(0, (reserved_payout - actual_payout) - (reserved_stake - actual_stake)))
           FROM house_outcome_plan_rounds WHERE status = 'reserved'

@@ -1,0 +1,97 @@
+/**
+ * Admin API for special rounds, mounted at /admin/games/special-rounds/:game_code
+ * (game_code: greedy | greedy-classic).
+ */
+import express, { type Request, type Response } from 'express';
+import httpStatus from 'http-status';
+import { z } from 'zod';
+import AppError from '@/errors/app-error';
+import validateRequest from '@/middlewares/validate-request';
+import { requireAdminPermission } from '@/middlewares/admin-permission';
+import { requireAdminIdempotency } from '@/middlewares/admin-idempotency';
+import { requestAuditContext } from '@/modules/admin/admin.request';
+import catchAsync from '@/utils/catch-async';
+import sendResponse from '@/utils/send-response';
+import { SPECIAL_ROUND_GAME_CODES, isSpecialRoundGameCode, type SpecialRoundGameCode } from './special-round.definitions';
+import {
+  getSpecialRoundOverview,
+  previewSpecialSettings,
+  specialSettingsHistory,
+  triggerSpecialRound,
+  updateSpecialSettings,
+} from './special-round.service';
+
+const params = z.object({ game_code: z.enum(SPECIAL_ROUND_GAME_CODES) });
+
+const typeSetting = z
+  .object({
+    special_type: z.string().trim().min(1).max(32),
+    expected_per_day: z.number().finite().min(0),
+    option_codes: z.array(z.string().trim().min(1).max(64)).max(32),
+  })
+  .strict();
+
+const settingsBody = z.object({ types: z.array(typeSetting).min(1).max(2) }).strict();
+
+export const specialPreviewSchema = z.object({ params, body: settingsBody });
+export const specialUpdateSchema = z.object({
+  params,
+  body: settingsBody.extend({ reason: z.string().trim().min(3).max(500) }).strict(),
+});
+export const specialTriggerSchema = z.object({
+  params,
+  body: z.object({ special_type: z.string().trim().min(1).max(32), reason: z.string().trim().min(3).max(500) }).strict(),
+});
+export const specialParamSchema = z.object({ params });
+
+const gameOf = (req: Request): SpecialRoundGameCode => {
+  const value = String(req.params.game_code);
+  if (!isSpecialRoundGameCode(value)) throw new AppError(httpStatus.NOT_FOUND, 'Round not found');
+  return value;
+};
+
+const overview = catchAsync(async (req: Request, res: Response) => {
+  const data = await getSpecialRoundOverview(gameOf(req));
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Special rounds fetched', data });
+});
+
+const preview = catchAsync(async (req: Request, res: Response) => {
+  const data = await previewSpecialSettings(gameOf(req), req.body.types);
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Special round preview', data });
+});
+
+const update = catchAsync(async (req: Request, res: Response) => {
+  const data = await updateSpecialSettings(gameOf(req), req.body, requestAuditContext(req));
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Special rounds updated', data });
+});
+
+const history = catchAsync(async (req: Request, res: Response) => {
+  const data = await specialSettingsHistory(gameOf(req));
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Special round history fetched', data });
+});
+
+const trigger = catchAsync(async (req: Request, res: Response) => {
+  const data = await triggerSpecialRound(gameOf(req), req.body, requestAuditContext(req));
+  sendResponse(res, { statusCode: httpStatus.CREATED, success: true, message: 'Special round queued for the next round', data });
+});
+
+const SpecialRoundAdminRoutes = express.Router();
+SpecialRoundAdminRoutes.get('/:game_code', requireAdminPermission('game.read'), validateRequest(specialParamSchema), overview);
+SpecialRoundAdminRoutes.get('/:game_code/history', requireAdminPermission('game.read'), validateRequest(specialParamSchema), history);
+SpecialRoundAdminRoutes.post('/:game_code/preview', requireAdminPermission('house_profit.manage'), validateRequest(specialPreviewSchema), preview);
+SpecialRoundAdminRoutes.put(
+  '/:game_code',
+  requireAdminPermission('house_profit.manage'),
+  requireAdminIdempotency('special_round.config.update'),
+  validateRequest(specialUpdateSchema),
+  update,
+);
+SpecialRoundAdminRoutes.post(
+  '/:game_code/trigger',
+  requireAdminPermission('house_profit.manage'),
+  requireAdminIdempotency('special_round.manual_trigger'),
+  validateRequest(specialTriggerSchema),
+  trigger,
+);
+
+export default SpecialRoundAdminRoutes;

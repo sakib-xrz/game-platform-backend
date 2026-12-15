@@ -6,6 +6,8 @@ export type RoundTables = {
   prefix: 'greedy' | 'greedy_classic' | 'lucky_77' | 'teen_patti';
   /** Lucky 77 results also store which wheel slot won. */
   hasSlotIndex?: boolean;
+  /** Greedy and Monk Wheel results can be special rounds. */
+  hasSpecial?: boolean;
 };
 
 type Row = {
@@ -34,6 +36,7 @@ type Row = {
   res_generated_at: Date | null;
   res_revealed_at: Date | null;
   res_winning_slot_index: number | null;
+  res_special_type: string | null;
   opt_id: string | null;
   opt_code: string | null;
   opt_name: string | null;
@@ -63,6 +66,7 @@ export const fetchLatestRounds = async (tables: RoundTables, game_id: string, li
       res.id AS res_id, res.algorithm_version AS res_algorithm_version, res.entropy_digest AS res_entropy_digest,
       res.audit_hash AS res_audit_hash, res.generated_at AS res_generated_at, res.revealed_at AS res_revealed_at,
       ${slot} AS res_winning_slot_index,
+      ${tables.hasSpecial ? Prisma.sql`res.special_type` : Prisma.sql`NULL::text`} AS res_special_type,
       o.id AS opt_id, o.code AS opt_code, o.name AS opt_name, o.image_url AS opt_image_url,
       (SELECT COUNT(*) FROM ${t('bets')} x WHERE x.round_id = r.id)::int AS bets,
       (SELECT COUNT(*) FROM ${t('bet_settlements')} x WHERE x.round_id = r.id)::int AS settlements,
@@ -104,6 +108,7 @@ export const fetchLatestRounds = async (tables: RoundTables, game_id: string, li
           audit_hash: row.res_audit_hash,
           generated_at: row.res_generated_at,
           revealed_at: row.res_revealed_at,
+          ...(tables.hasSpecial ? { special_type: row.res_special_type } : {}),
           winning_option: row.opt_id ? { id: row.opt_id, code: row.opt_code, name: row.opt_name, image_url: row.opt_image_url } : null,
         }
       : null,
