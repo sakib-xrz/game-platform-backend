@@ -315,12 +315,16 @@ const generateResult = async (round_id: string): Promise<void> => {
   }
 
   const options = round.config_version.options;
+  // Betting is locked, so the round's bets are final.
+  const round_bets = await loadGreedyRoundBets(round.id);
   // One independent draw per round: special rounds bypass the profit/loss
-  // selection entirely (it can neither block nor reshape them).
+  // selection entirely (it can neither block nor reshape them). A special is
+  // only drawn when few real players are in the round (admin limit).
   const special: SpecialDecision | null = await decideSpecialRound({
     game_code: 'greedy',
     round_id: round.id,
     options,
+    real_player_count: new Set(round_bets.filter((bet) => !bet.is_bot).map((bet) => bet.user_id)).size,
   });
   if (special) {
     await saveSpecialResult(round, special, database_now);
@@ -328,7 +332,6 @@ const generateResult = async (round_id: string): Promise<void> => {
     return;
   }
   const policy = await getGameBotPolicy('greedy');
-  const round_bets = await loadGreedyRoundBets(round.id);
   const biased = await selectRoundWinner({
     options,
     bets: round_bets,

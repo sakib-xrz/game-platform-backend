@@ -121,6 +121,13 @@ const config = {
   special_rounds: {
     /** Highest "expected per day" an admin may set for one special type. */
     max_expected_per_day: parseNonNegativeNumber(process.env.SPECIAL_ROUND_MAX_EXPECTED_PER_DAY, 48),
+    /**
+     * A special round is drawn only when at most this many real players bet
+     * in the round. Used until an admin saves a value for the game.
+     */
+    default_max_real_players: parseNonNegativeNumber(process.env.SPECIAL_ROUND_DEFAULT_MAX_REAL_PLAYERS, 3),
+    /** Highest player limit an admin may set. */
+    max_real_players_limit: parsePositiveInt(process.env.SPECIAL_ROUND_MAX_REAL_PLAYERS_LIMIT, 100),
     /** Admin warning when a special adds more than this % of stake to any option's return. */
     rtp_warning_pct: parseNonNegativeNumber(process.env.SPECIAL_ROUND_RTP_WARNING_PCT, 2),
     /** Recent rounds used to measure the game's real round cycle. */

@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   configFindMany: vi.fn(),
   configUpsert: vi.fn(),
+  limitFindUnique: vi.fn(),
+  limitUpsert: vi.fn(),
   triggerFindFirst: vi.fn(),
   triggerUpdateMany: vi.fn(),
   triggerCreate: vi.fn(),
@@ -15,6 +17,8 @@ const mocks = vi.hoisted(() => ({
     node_env: 'test',
     special_rounds: {
       max_expected_per_day: 48,
+      default_max_real_players: 3,
+      max_real_players_limit: 100,
       rtp_warning_pct: 2,
       cycle_sample_rounds: 300,
       cycle_min_samples: 20,
@@ -30,6 +34,7 @@ vi.mock('@/utils/crypto-rng', () => ({ secureRandomBigIntBelow: mocks.roll }));
 vi.mock('@/lib/prisma', () => {
   const client = {
     specialRoundConfig: { findMany: mocks.configFindMany, upsert: mocks.configUpsert },
+    specialRoundGameSetting: { findUnique: mocks.limitFindUnique, upsert: mocks.limitUpsert },
     specialRoundManualTrigger: {
       findFirst: mocks.triggerFindFirst,
       updateMany: mocks.triggerUpdateMany,
@@ -52,6 +57,8 @@ import {
   triggerSpecialRound,
   updateSpecialSettings,
   validateSpecialSettings,
+  validateSpecialPlayerLimit,
+  loadSpecialPlayerLimit,
   type SpecialOption,
 } from '@/modules/special-rounds/special-round.service';
 import { PPB } from '@/modules/special-rounds/special-round.engine';
@@ -86,6 +93,7 @@ beforeEach(() => {
   clearSpecialRoundCycleCache();
   mocks.config.special_rounds.manual_trigger_enabled = true;
   mocks.configFindMany.mockResolvedValue([]);
+  mocks.limitFindUnique.mockResolvedValue(null);
   mocks.triggerFindFirst.mockResolvedValue(null);
   setRoundsPerDay();
 });
@@ -159,7 +167,7 @@ describe('validation (counts and group membership)', () => {
 describe('the per-round decision', () => {
   it('draws once per round; a roll below p picks the first type and fixes its group', async () => {
     rollValue(0);
-    const decision = await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS });
+    const decision = await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS, real_player_count: 1 });
     expect(decision).toMatchObject({ special_type: 'SALAD', source: 'random', option_ids: ['g5', 'g6', 'g7', 'g8'] });
     expect(decision!.probability_ppb).toBe(Math.round(PPB / 1350));
     expect(mocks.roll).toHaveBeenCalledTimes(1);
@@ -168,19 +176,19 @@ describe('the per-round decision', () => {
   it('the second band picks the second type; above both is a normal round', async () => {
     const p = Math.round(PPB / 1350);
     rollValue(p);
-    expect((await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS }))?.special_type).toBe('PIZZA');
+    expect((await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS, real_player_count: 1 }))?.special_type).toBe('PIZZA');
     rollValue(2 * p);
-    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r2', options: GREEDY_OPTIONS })).toBeNull();
+    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r2', options: GREEDY_OPTIONS, real_player_count: 1 })).toBeNull();
   });
 
   it('a mid-day change applies from the very next round (settings are read every round)', async () => {
     rollValue(0);
-    expect((await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS }))?.special_type).toBe('SALAD');
+    expect((await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS, real_player_count: 1 }))?.special_type).toBe('SALAD');
     mocks.configFindMany.mockResolvedValue([
       { special_type: 'SALAD', expected_per_day: 0, option_codes: [], updated_at: new Date(), updated_by: 'a' },
       { special_type: 'PIZZA', expected_per_day: 0, option_codes: ['STEAK'], updated_at: new Date(), updated_by: 'a' },
     ]);
-    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r2', options: GREEDY_OPTIONS })).toBeNull();
+    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r2', options: GREEDY_OPTIONS, real_player_count: 1 })).toBeNull();
     expect(mocks.roll).toHaveBeenCalledTimes(1); // all off: no draw at all
   });
 
@@ -189,7 +197,7 @@ describe('the per-round decision', () => {
       { special_type: 'SALAD', expected_per_day: 1, option_codes: ['TOMATO'], updated_at: new Date(), updated_by: 'a' },
     ]);
     rollValue(0);
-    const decision = await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS });
+    const decision = await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS, real_player_count: 1 });
     expect(decision?.option_ids).toEqual(['g8']);
   });
 
@@ -198,25 +206,25 @@ describe('the per-round decision', () => {
       { special_type: 'SALAD', expected_per_day: 1, option_codes: ['TOMATO'], updated_at: new Date(), updated_by: 'a' },
     ]);
     rollValue(0);
-    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS.slice(0, 4) })).toBeNull();
+    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS.slice(0, 4), real_player_count: 1 })).toBeNull();
   });
 
   it('Monk Wheel Jackpot fixes ONLY Monkey Crown Gem as the winner', async () => {
     const p = Math.round(PPB / 1350);
     rollValue(p); // second band = JACKPOT
-    const decision = await decideSpecialRound({ game_code: 'greedy-classic', round_id: 'm', options: MONK_OPTIONS });
+    const decision = await decideSpecialRound({ game_code: 'greedy-classic', round_id: 'm', options: MONK_OPTIONS, real_player_count: 1 });
     expect(decision).toMatchObject({ special_type: 'JACKPOT', option_ids: ['m8'] });
   });
 
   it('a manual trigger makes the next round that special; it is ignored when triggers are off', async () => {
     mocks.triggerFindFirst.mockResolvedValue({ id: 't1', special_type: 'PIZZA' });
     rollValue(PPB - 1);
-    const decision = await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS });
+    const decision = await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS, real_player_count: 1 });
     expect(decision).toMatchObject({ special_type: 'PIZZA', source: 'manual', trigger_id: 't1', option_ids: ['g1', 'g2', 'g3', 'g4'] });
 
     mocks.config.special_rounds.manual_trigger_enabled = false;
     mocks.triggerFindFirst.mockClear();
-    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r2', options: GREEDY_OPTIONS })).toBeNull();
+    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r2', options: GREEDY_OPTIONS, real_player_count: 1 })).toBeNull();
     expect(mocks.triggerFindFirst).not.toHaveBeenCalled();
   });
 
@@ -226,6 +234,44 @@ describe('the per-round decision', () => {
     await expect(claimSpecialTrigger({ specialRoundManualTrigger: { updateMany: mocks.triggerUpdateMany } } as never, decision, 'round-a')).resolves.toBeUndefined();
     await expect(claimSpecialTrigger({ specialRoundManualTrigger: { updateMany: mocks.triggerUpdateMany } } as never, decision, 'round-b')).rejects.toThrow();
     expect(mocks.triggerUpdateMany).toHaveBeenCalledWith({ where: { id: 't1', consumed_round_id: null }, data: expect.objectContaining({ consumed_round_id: 'round-a' }) });
+  });
+});
+
+describe('real-player limit: specials only when few real players bet', () => {
+  it('missing row = default 3; a saved row overrides it per game', async () => {
+    expect(await loadSpecialPlayerLimit('greedy')).toMatchObject({ max_real_players: 3, is_default: true });
+    mocks.limitFindUnique.mockResolvedValue({ game_code: 'greedy-classic', max_real_players: 2, updated_at: new Date(), updated_by: 'a' });
+    expect(await loadSpecialPlayerLimit('greedy-classic')).toMatchObject({ max_real_players: 2, is_default: false });
+    expect(mocks.limitFindUnique).toHaveBeenLastCalledWith({ where: { game_code: 'greedy-classic' } });
+  });
+
+  it('at or under the limit the round can be special; over it no special is drawn', async () => {
+    rollValue(0); // a roll that would always land on SALAD
+    for (const count of [0, 1, 2, 3]) {
+      expect((await decideSpecialRound({ game_code: 'greedy', round_id: `r${count}`, options: GREEDY_OPTIONS, real_player_count: count }))?.special_type).toBe('SALAD');
+    }
+    mocks.roll.mockClear();
+    for (const count of [4, 6, 7]) {
+      expect(await decideSpecialRound({ game_code: 'greedy', round_id: `x${count}`, options: GREEDY_OPTIONS, real_player_count: count })).toBeNull();
+    }
+    expect(mocks.roll).not.toHaveBeenCalled(); // no draw at all
+  });
+
+  it('an admin limit applies from the next round (0 = only rounds without real players)', async () => {
+    rollValue(0);
+    mocks.limitFindUnique.mockResolvedValue({ game_code: 'greedy', max_real_players: 0, updated_at: new Date(), updated_by: 'a' });
+    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS, real_player_count: 1 })).toBeNull();
+    expect((await decideSpecialRound({ game_code: 'greedy', round_id: 'r2', options: GREEDY_OPTIONS, real_player_count: 0 }))?.special_type).toBe('SALAD');
+    mocks.limitFindUnique.mockResolvedValue({ game_code: 'greedy', max_real_players: 6, updated_at: new Date(), updated_by: 'a' });
+    expect((await decideSpecialRound({ game_code: 'greedy', round_id: 'r3', options: GREEDY_OPTIONS, real_player_count: 6 }))?.special_type).toBe('SALAD');
+  });
+
+  it('validation: whole numbers from 0 to the configured maximum', () => {
+    expect(validateSpecialPlayerLimit(0)).toBeNull();
+    expect(validateSpecialPlayerLimit(3)).toBeNull();
+    expect(validateSpecialPlayerLimit(-1)).not.toBeNull();
+    expect(validateSpecialPlayerLimit(2.5)).not.toBeNull();
+    expect(validateSpecialPlayerLimit(101)).not.toBeNull();
   });
 });
 
@@ -240,16 +286,44 @@ describe('admin changes are audited', () => {
         { special_type: 'SALAD', expected_per_day: 2, option_codes: ['TOMATO', 'CABBAGE', 'CORN', 'CARROT'] },
         { special_type: 'PIZZA', expected_per_day: 1, option_codes: ['HOT_DOG', 'KEBAB', 'HAM'] },
       ],
+      max_real_players: 2,
       reason: 'test change',
     }, context);
     expect(mocks.configUpsert).toHaveBeenCalledTimes(2);
+    expect(mocks.limitUpsert).toHaveBeenCalledWith(expect.objectContaining({ where: { game_code: 'greedy' }, update: expect.objectContaining({ max_real_players: 2 }) }));
     expect(mocks.writeAdminAudit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ admin_user_id: 'admin-1', outcome: 'success' }), expect.objectContaining({
       action: 'special_round.config.updated',
       entity_type: 'special_round_config',
       entity_id: 'greedy',
-      old_values: expect.objectContaining({ types: expect.arrayContaining([expect.objectContaining({ special_type: 'SALAD', expected_per_day: 1 })]) }),
-      new_values: expect.objectContaining({ reason: 'test change', types: expect.arrayContaining([expect.objectContaining({ special_type: 'PIZZA', option_codes: ['HOT_DOG', 'KEBAB', 'HAM'] })]) }),
+      old_values: expect.objectContaining({ max_real_players: 3, types: expect.arrayContaining([expect.objectContaining({ special_type: 'SALAD', expected_per_day: 1 })]) }),
+      new_values: expect.objectContaining({ max_real_players: 2, reason: 'test change', types: expect.arrayContaining([expect.objectContaining({ special_type: 'PIZZA', option_codes: ['HOT_DOG', 'KEBAB', 'HAM'] })]) }),
     }));
+  });
+
+  it('saving without a limit keeps the current limit and writes no limit row', async () => {
+    mocks.triggerFindMany.mockResolvedValue([]);
+    mocks.statFindMany.mockResolvedValue([]);
+    await updateSpecialSettings('greedy', {
+      types: [
+        { special_type: 'SALAD', expected_per_day: 1, option_codes: ['TOMATO'] },
+        { special_type: 'PIZZA', expected_per_day: 1, option_codes: ['HAM'] },
+      ],
+      reason: 'no limit change',
+    }, context);
+    expect(mocks.limitUpsert).not.toHaveBeenCalled();
+  });
+
+  it('an invalid player limit is refused and nothing is written', async () => {
+    await expect(updateSpecialSettings('greedy', {
+      types: [
+        { special_type: 'SALAD', expected_per_day: 1, option_codes: ['TOMATO'] },
+        { special_type: 'PIZZA', expected_per_day: 1, option_codes: ['HAM'] },
+      ],
+      max_real_players: -2,
+      reason: 'bad limit',
+    }, context)).rejects.toThrow();
+    expect(mocks.limitUpsert).not.toHaveBeenCalled();
+    expect(mocks.writeAdminAudit).not.toHaveBeenCalled();
   });
 
   it('invalid settings are refused and nothing is written', async () => {

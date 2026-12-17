@@ -2043,6 +2043,19 @@ model SpecialRoundConfig {
   @@map("special_round_configs")
 }
 
+/// Per-game special-round rule: a special round can only be drawn when at
+/// most this many real (non-bot) players bet in the round. Missing row = the
+/// built-in default (3).
+model SpecialRoundGameSetting {
+  game_code        String   @id
+  max_real_players Int
+  updated_by       String?
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
+
+  @@map("special_round_game_settings")
+}
+
 /// Demo/staging-only "next round = <special>" trigger, consumed by exactly one round.
 model SpecialRoundManualTrigger {
   id                String    @id @default(cuid())
