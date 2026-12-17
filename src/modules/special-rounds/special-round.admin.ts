@@ -36,6 +36,8 @@ const settingsBody = z
     types: z.array(typeSetting).min(1).max(2),
     /** Special rounds only when at most this many real players bet in the round. */
     max_real_players: z.number().int().min(0).optional(),
+    /** Hard cap: at most this many specials (all types) per day. */
+    max_specials_per_day: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -62,7 +64,7 @@ const overview = catchAsync(async (req: Request, res: Response) => {
 });
 
 const preview = catchAsync(async (req: Request, res: Response) => {
-  const data = await previewSpecialSettings(gameOf(req), req.body.types, req.body.max_real_players);
+  const data = await previewSpecialSettings(gameOf(req), req.body.types, req.body.max_real_players, req.body.max_specials_per_day);
   sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Special round preview', data });
 });
 

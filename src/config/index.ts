@@ -126,6 +126,13 @@ const config = {
      * in the round. Used until an admin saves a value for the game.
      */
     default_max_real_players: parseNonNegativeNumber(process.env.SPECIAL_ROUND_DEFAULT_MAX_REAL_PLAYERS, 3),
+    /**
+     * Hard cap: at most this many special rounds per game per Dhaka day (all
+     * types together). Used until an admin saves a value for the game.
+     */
+    default_max_specials_per_day: parseNonNegativeNumber(process.env.SPECIAL_ROUND_DEFAULT_MAX_PER_DAY, 2),
+    /** Highest daily cap an admin may set. */
+    max_specials_per_day_limit: parsePositiveInt(process.env.SPECIAL_ROUND_MAX_PER_DAY_LIMIT, 48),
     /** Highest player limit an admin may set. */
     max_real_players_limit: parsePositiveInt(process.env.SPECIAL_ROUND_MAX_REAL_PLAYERS_LIMIT, 100),
     /** Admin warning when a special adds more than this % of stake to any option's return. */

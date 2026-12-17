@@ -2049,6 +2049,9 @@ model SpecialRoundConfig {
 model SpecialRoundGameSetting {
   game_code        String   @id
   max_real_players Int
+  /// Hard cap: at most this many special rounds (all types) per Dhaka day.
+  /// Null = the built-in default.
+  max_specials_per_day Int?
   updated_by       String?
   created_at       DateTime @default(now())
   updated_at       DateTime @updatedAt

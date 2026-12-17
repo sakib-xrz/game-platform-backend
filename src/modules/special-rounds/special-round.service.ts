@@ -97,6 +97,8 @@ export const loadSpecialSettings = async (game_code: SpecialRoundGameCode, db: D
 export type SpecialPlayerLimit = {
   /** A special round is drawn only when at most this many real players bet. */
   max_real_players: number;
+  /** Hard cap: at most this many special rounds (all types) per Dhaka day. */
+  max_specials_per_day: number;
   is_default: boolean;
   updated_at: Date | null;
   updated_by: string | null;
@@ -107,12 +109,42 @@ export const loadSpecialPlayerLimit = async (game_code: SpecialRoundGameCode, db
   if (!row) {
     return {
       max_real_players: Math.floor(config.special_rounds.default_max_real_players),
+      max_specials_per_day: defaultDailyCap(),
       is_default: true,
       updated_at: null,
       updated_by: null,
     };
   }
-  return { max_real_players: row.max_real_players, is_default: false, updated_at: row.updated_at, updated_by: row.updated_by };
+  return {
+    max_real_players: row.max_real_players,
+    max_specials_per_day: row.max_specials_per_day ?? defaultDailyCap(),
+    is_default: false, updated_at: row.updated_at, updated_by: row.updated_by };
+};
+
+const defaultDailyCap = (): number => Math.floor(config.special_rounds.default_max_specials_per_day);
+
+/** Special rounds (all types, manual included) already drawn in this Dhaka day. */
+export const countSpecialsToday = async (game_code: SpecialRoundGameCode, now = new Date()): Promise<number> => {
+  const window = getLeaderboardDayWindow('today', now);
+  const rows = await prisma.$queryRaw<Array<{ count: number }>>(Prisma.sql`
+    SELECT COUNT(*)::int AS count
+    FROM ${t(game_code, 'results')} res
+    JOIN ${t(game_code, 'rounds')} r ON r.id = res.round_id
+    JOIN games g ON g.id = r.game_id
+    WHERE g.code = ${SPECIAL_ROUND_GAMES[game_code].db_game_code}
+      AND res.special_type IS NOT NULL
+      AND r.created_at >= ${window.from} AND r.created_at < ${window.to}
+      AND r.status <> 'cancelled'`);
+  return Number(rows[0]?.count ?? 0);
+};
+
+/** Validation error in Bengali, or null when the daily cap can be saved. */
+export const validateSpecialDailyCap = (value: unknown): string | null => {
+  const max = config.special_rounds.max_specials_per_day_limit;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > max) {
+    return `দিনে সর্বোচ্চ স্পেশাল ০ থেকে ${max} এর মধ্যে একটি পূর্ণ সংখ্যা হতে হবে`;
+  }
+  return null;
 };
 
 /** Validation error in Bengali, or null when the limit can be saved. */
@@ -242,6 +274,9 @@ export const decideSpecialRound = async (input: {
   if (!settings.some((item) => item.expected_per_day > 0)) return null;
   // Too many real players in this round: no special draw, a normal round.
   if (real_player_count > player_limit.max_real_players) return null;
+  // Hard daily cap (all types together): once reached, no more specials today.
+  if (player_limit.max_specials_per_day <= 0) return null;
+  if ((await countSpecialsToday(game_code)) >= player_limit.max_specials_per_day) return null;
   const { rounds_per_day } = await getRoundsPerDay(game_code);
   const chances = settings.map((item) => ({
     type: item.special_type,
@@ -435,7 +470,9 @@ export const getSpecialRoundOverview = async (game_code: SpecialRoundGameCode, n
       max_expected_per_day: config.special_rounds.max_expected_per_day,
       rtp_warning_pct: config.special_rounds.rtp_warning_pct,
       max_real_players_limit: config.special_rounds.max_real_players_limit,
+      max_specials_per_day_limit: config.special_rounds.max_specials_per_day_limit,
     },
+    fired_today_total: fired_today.length,
     player_limit,
     manual_trigger_enabled: config.special_rounds.manual_trigger_enabled,
     pending_manual_triggers: pending_triggers,
@@ -463,12 +500,21 @@ export const getSpecialRoundOverview = async (game_code: SpecialRoundGameCode, n
 };
 
 /** Effect of proposed settings, before saving. Saves nothing. */
-export const previewSpecialSettings = async (game_code: SpecialRoundGameCode, input: SpecialSettingsInput, max_real_players?: number) => {
+export const previewSpecialSettings = async (
+  game_code: SpecialRoundGameCode,
+  input: SpecialSettingsInput,
+  max_real_players?: number,
+  max_specials_per_day?: number,
+) => {
   const [current, options, cycle] = await Promise.all([loadSpecialSettings(game_code), loadActiveOptions(game_code), getRoundsPerDay(game_code)]);
   const errors = validateSpecialSettings(game_code, input, options, cycle.rounds_per_day);
   if (max_real_players !== undefined) {
     const limit_error = validateSpecialPlayerLimit(max_real_players);
     if (limit_error) errors.push(limit_error);
+  }
+  if (max_specials_per_day !== undefined) {
+    const cap_error = validateSpecialDailyCap(max_specials_per_day);
+    if (cap_error) errors.push(cap_error);
   }
   const proposed = describeSpecialSettings(game_code, input, options, cycle.rounds_per_day);
   const before = describeSpecialSettings(game_code, current, options, cycle.rounds_per_day);
@@ -485,7 +531,7 @@ const settingsJson = (settings: readonly Pick<SpecialTypeSetting, 'special_type'
 /** Save both types of a game. Applies from the next round; past results never change. */
 export const updateSpecialSettings = async (
   game_code: SpecialRoundGameCode,
-  body: { types: SpecialSettingsInput; max_real_players?: number; reason: string },
+  body: { types: SpecialSettingsInput; max_real_players?: number; max_specials_per_day?: number; reason: string },
   context: AdminAuditContext,
 ) => {
   if (!context.admin_user_id) throw new AppError(httpStatus.UNAUTHORIZED, 'Admin identity is required');
@@ -494,6 +540,10 @@ export const updateSpecialSettings = async (
   if (body.max_real_players !== undefined) {
     const limit_error = validateSpecialPlayerLimit(body.max_real_players);
     if (limit_error) errors.push(limit_error);
+  }
+  if (body.max_specials_per_day !== undefined) {
+    const cap_error = validateSpecialDailyCap(body.max_specials_per_day);
+    if (cap_error) errors.push(cap_error);
   }
   if (errors.length) throw new AppError(httpStatus.UNPROCESSABLE_ENTITY, errors.join('; '));
 
@@ -509,19 +559,17 @@ export const updateSpecialSettings = async (
       });
     }
     const next_limit = body.max_real_players ?? previous_limit.max_real_players;
-    if (body.max_real_players !== undefined) {
-      await tx.specialRoundGameSetting.upsert({
-        where: { game_code },
-        create: { game_code, max_real_players: body.max_real_players, updated_by: context.admin_user_id },
-        update: { max_real_players: body.max_real_players, updated_by: context.admin_user_id },
-      });
+    const next_cap = body.max_specials_per_day ?? previous_limit.max_specials_per_day;
+    if (body.max_real_players !== undefined || body.max_specials_per_day !== undefined) {
+      const data = { max_real_players: next_limit, max_specials_per_day: next_cap, updated_by: context.admin_user_id };
+      await tx.specialRoundGameSetting.upsert({ where: { game_code }, create: { game_code, ...data }, update: data });
     }
     await writeAdminAudit(tx, { ...context, outcome: 'success' }, {
       action: 'special_round.config.updated',
       entity_type: SPECIAL_ROUND_AUDIT_ENTITY,
       entity_id: game_code,
-      old_values: { game_code, types: settingsJson(previous), max_real_players: previous_limit.max_real_players },
-      new_values: { game_code, types: settingsJson(body.types), max_real_players: next_limit, reason: body.reason },
+      old_values: { game_code, types: settingsJson(previous), max_real_players: previous_limit.max_real_players, max_specials_per_day: previous_limit.max_specials_per_day },
+      new_values: { game_code, types: settingsJson(body.types), max_real_players: next_limit, max_specials_per_day: next_cap, reason: body.reason },
     });
   });
   return getSpecialRoundOverview(game_code);

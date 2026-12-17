@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   configUpsert: vi.fn(),
   limitFindUnique: vi.fn(),
   limitUpsert: vi.fn(),
+  specialsToday: 0,
   triggerFindFirst: vi.fn(),
   triggerUpdateMany: vi.fn(),
   triggerCreate: vi.fn(),
@@ -19,6 +20,8 @@ const mocks = vi.hoisted(() => ({
       max_expected_per_day: 48,
       default_max_real_players: 3,
       max_real_players_limit: 100,
+      default_max_specials_per_day: 2,
+      max_specials_per_day_limit: 48,
       rtp_warning_pct: 2,
       cycle_sample_rounds: 300,
       cycle_min_samples: 20,
@@ -58,6 +61,7 @@ import {
   updateSpecialSettings,
   validateSpecialSettings,
   validateSpecialPlayerLimit,
+  validateSpecialDailyCap,
   loadSpecialPlayerLimit,
   type SpecialOption,
 } from '@/modules/special-rounds/special-round.service';
@@ -82,6 +86,7 @@ const setRoundsPerDay = () => {
     const text = (query.strings ?? []).join('?');
     if (text.includes('EXTRACT(EPOCH')) return cycleRows();
     if (text.includes('cycle_ms')) return [{ cycle_ms: 63_000 }];
+    if (text.includes('COUNT(*)::int AS count')) return [{ count: mocks.specialsToday }];
     if (text.includes('o.payout_numerator')) return GREEDY_OPTIONS;
     return [];
   });
@@ -94,6 +99,7 @@ beforeEach(() => {
   mocks.config.special_rounds.manual_trigger_enabled = true;
   mocks.configFindMany.mockResolvedValue([]);
   mocks.limitFindUnique.mockResolvedValue(null);
+  mocks.specialsToday = 0;
   mocks.triggerFindFirst.mockResolvedValue(null);
   setRoundsPerDay();
 });
@@ -275,6 +281,40 @@ describe('real-player limit: specials only when few real players bet', () => {
   });
 });
 
+describe('hard daily cap: never more specials per day than the admin allows', () => {
+  it('default cap 2: the third special of the day is never drawn', async () => {
+    rollValue(0);
+    expect(await loadSpecialPlayerLimit('greedy')).toMatchObject({ max_specials_per_day: 2 });
+    mocks.specialsToday = 1;
+    expect((await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS, real_player_count: 1 }))?.special_type).toBe('SALAD');
+    mocks.specialsToday = 2;
+    mocks.roll.mockClear();
+    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r2', options: GREEDY_OPTIONS, real_player_count: 1 })).toBeNull();
+    expect(mocks.roll).not.toHaveBeenCalled();
+  });
+
+  it('admin cap applies per game; 0 = no specials; null column = default', async () => {
+    rollValue(0);
+    mocks.limitFindUnique.mockResolvedValue({ game_code: 'greedy', max_real_players: 3, max_specials_per_day: 1, updated_at: new Date(), updated_by: 'a' });
+    mocks.specialsToday = 1;
+    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS, real_player_count: 0 })).toBeNull();
+    mocks.specialsToday = 0;
+    expect((await decideSpecialRound({ game_code: 'greedy', round_id: 'r2', options: GREEDY_OPTIONS, real_player_count: 0 }))?.special_type).toBe('SALAD');
+    mocks.limitFindUnique.mockResolvedValue({ game_code: 'greedy', max_real_players: 3, max_specials_per_day: 0, updated_at: new Date(), updated_by: 'a' });
+    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r3', options: GREEDY_OPTIONS, real_player_count: 0 })).toBeNull();
+    mocks.limitFindUnique.mockResolvedValue({ game_code: 'greedy', max_real_players: 3, max_specials_per_day: null, updated_at: new Date(), updated_by: 'a' });
+    expect(await loadSpecialPlayerLimit('greedy')).toMatchObject({ max_specials_per_day: 2, is_default: false });
+  });
+
+  it('validation: whole numbers from 0 to the configured maximum', () => {
+    expect(validateSpecialDailyCap(0)).toBeNull();
+    expect(validateSpecialDailyCap(2)).toBeNull();
+    expect(validateSpecialDailyCap(-1)).not.toBeNull();
+    expect(validateSpecialDailyCap(1.5)).not.toBeNull();
+    expect(validateSpecialDailyCap(49)).not.toBeNull();
+  });
+});
+
 describe('admin changes are audited', () => {
   const context = { admin_user_id: 'admin-1', actor_role: 'game_operator' as never, request_id: 'req' };
 
@@ -290,7 +330,7 @@ describe('admin changes are audited', () => {
       reason: 'test change',
     }, context);
     expect(mocks.configUpsert).toHaveBeenCalledTimes(2);
-    expect(mocks.limitUpsert).toHaveBeenCalledWith(expect.objectContaining({ where: { game_code: 'greedy' }, update: expect.objectContaining({ max_real_players: 2 }) }));
+    expect(mocks.limitUpsert).toHaveBeenCalledWith(expect.objectContaining({ where: { game_code: 'greedy' }, update: expect.objectContaining({ max_real_players: 2, max_specials_per_day: 2 }) }));
     expect(mocks.writeAdminAudit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ admin_user_id: 'admin-1', outcome: 'success' }), expect.objectContaining({
       action: 'special_round.config.updated',
       entity_type: 'special_round_config',
