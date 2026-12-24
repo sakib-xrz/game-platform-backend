@@ -1750,6 +1750,10 @@ model HouseBalanceConfig {
   /// Off: no fixed maximum win per round; only the loss limits apply.
   use_round_cap                 Boolean  @default(false)
   monthly_profit_target_coins   BigInt   @default(1500000)
+  /// Day of month (1–31) by which monthly_profit_target_coins must be filled (default 20).
+  monthly_target_day            Int      @default(20)
+  /// Max net profit (paid_out − wagered) any single user may hold in a month (0 = no cap).
+  max_user_monthly_profit_coins BigInt   @default(1000000)
   rtp_min_pct                   Float    @default(90)
   rtp_max_pct                   Float    @default(110)
   rtp_override_pct              Float?
@@ -1806,6 +1810,7 @@ model GamePlayerRiskState {
   cooling_remaining          Int      @default(0)
   win_streak                 Int      @default(0)
   jackpot_cooldown_remaining Int      @default(0)
+  small_wins_only            Boolean  @default(false)
   lifetime_wagered           BigInt   @default(0)
   lifetime_payout            BigInt   @default(0)
   lifetime_net_profit        BigInt   @default(0)

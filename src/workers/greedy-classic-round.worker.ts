@@ -38,6 +38,8 @@ import { recordSpecialRoundMoney, recordSpecialRoundSettled } from '@/modules/sp
 import { getTodayDateString } from '@/modules/game-bot/profit-steering.service';
 import { logger } from '@/utils/logger';
 import { selectRoundWinner } from '@/modules/game-bot/select-round-winner';
+import { loadHouseBalanceConfig, loadUserRoundWinRules } from '@/modules/game-bot/house-balance.service';
+import { doesSpecialRoundBreakUserCaps } from '@/modules/game-bot/user-profit-cap';
 import { finishPlanRound, reservePlanRound, withFreshPlanDecision } from '@/modules/game-bot/outcome-plan.service';
 import { loadGreedyClassicRoundBets } from '@/modules/game-bot/biased-round';
 import { getGameBotPolicy } from '@/modules/game-bot/bot-policy';
@@ -288,14 +290,22 @@ const generateResult = async (round_id: string): Promise<void> => {
   // Betting is locked, so the round's bets are final.
   const round_bets = await loadGreedyClassicRoundBets(round.id);
   // One independent draw per round: special rounds bypass the profit/loss
-  // selection entirely (it can neither block nor reshape them). A special is
-  // only drawn when few real players are in the round (admin limit).
-  const special: SpecialDecision | null = await decideSpecialRound({
+  // selection, except a random special round may not push a player past their
+  // monthly profit cap or reward a micro-win-throttled account.
+  const human_ids = [...new Set(round_bets.filter((bet) => !bet.is_bot && bet.amount > 0n).map((bet) => bet.user_id))];
+  let special: SpecialDecision | null = await decideSpecialRound({
     game_code: 'greedy-classic',
     round_id: round.id,
     options,
-    real_player_count: new Set(round_bets.filter((bet) => !bet.is_bot).map((bet) => bet.user_id)).size,
+    real_player_count: human_ids.length,
   });
+  if (special && special.source === 'random' && human_ids.length > 0) {
+    const balance = await loadHouseBalanceConfig();
+    const user_rules = await loadUserRoundWinRules(human_ids, balance);
+    if (doesSpecialRoundBreakUserCaps(options, special.option_ids, round_bets, user_rules)) {
+      special = null;
+    }
+  }
   if (special) {
     await saveSpecialResult(round, special, database_now);
     await cacheRound(round_id);

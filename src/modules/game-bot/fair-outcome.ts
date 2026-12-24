@@ -8,6 +8,11 @@ import {
   tiltedChances,
   type PlanLimits,
 } from './outcome-plan-picker';
+import {
+  applyUserProfitCaps,
+  selectTableRtpView,
+  type UserRoundWinRule,
+} from './user-profit-cap';
 
 /**
  * Fair outcome mode (pure maths, no database access).
@@ -35,8 +40,10 @@ export type FairPick = PickBiasedWinnerResult & {
   payout: bigint;
   /** This round's return target after today's correction (1 = 100%). */
   target_rtp: number;
-  /** True when a money limit removed at least one option. */
+  /** True when a money limit or per-user profit cap removed at least one option. */
   limited: boolean;
+  /** True when per-user monthly profit / micro-win rules removed at least one option. */
+  user_limited?: boolean;
 };
 
 export const pickFairWinner = (input: {
@@ -47,23 +54,43 @@ export const pickFairWinner = (input: {
   /** Today's figures for this game, outside profit/loss plans. */
   today: { wagered: bigint; paid_out: bigint };
   limits: PlanLimits;
+  /** Optional per-player monthly cap & micro-win rules. */
+  user_rules?: ReadonlyMap<string, UserRoundWinRule>;
   /** Win style tilt (see `tiltedChances`); 0 = none. */
   shape?: number;
   random?: Random;
 }): FairPick => {
   const { stake, payouts } = humanPayouts(input.options, input.bets);
   if (stake <= 0n) throw new Error('pickFairWinner needs at least one real-player bet');
-  const { allowed, limited } = applyLimits(payouts, stake, input.limits);
-  const target_rtp = correctedRtp(input.target_rtp_bps, input.today, stake, FAIR_MAX_CORRECTION);
-  const { chances } = tiltedChances(allowed, stake, target_rtp, input.shape ?? 0);
-  const { item, entropy_digest } = drawOption(allowed, chances, input.random ?? secureRandomBigIntBelow);
+  const { allowed: company_allowed, limited: company_limited } = applyLimits(payouts, stake, input.limits);
+  const {
+    allowed,
+    log_penalties,
+    user_limited,
+  } = input.user_rules?.size
+    ? applyUserProfitCaps(company_allowed, input.bets, input.user_rules)
+    : { allowed: company_allowed, log_penalties: undefined, user_limited: false };
+
+  const rtp_view = input.user_rules?.size
+    ? selectTableRtpView(input.bets, input.user_rules, input.target_rtp_bps)
+    : { rtp_bets: input.bets, effective_target_rtp_bps: input.target_rtp_bps, throttled_only: false };
+
+  const allowed_options = allowed.map((entry) => entry.option);
+  const { stake: rtp_stake, payouts: rtp_payouts } = humanPayouts(allowed_options, rtp_view.rtp_bets);
+  const effective_today = rtp_view.throttled_only ? { wagered: 0n, paid_out: 0n } : input.today;
+  const target_rtp = correctedRtp(rtp_view.effective_target_rtp_bps, effective_today, rtp_stake, FAIR_MAX_CORRECTION);
+  const { chances } = tiltedChances(rtp_payouts, rtp_stake, target_rtp, input.shape ?? 0, log_penalties);
+  const { item: picked, entropy_digest } = drawOption(rtp_payouts, chances, input.random ?? secureRandomBigIntBelow);
+  const full_item = allowed.find((entry) => entry.option.id === picked.option.id) ?? allowed[0]!;
+
   return {
-    option_id: item.option.id,
+    option_id: full_item.option.id,
     algorithm_suffix: 'fair-v1',
     entropy_digest,
-    payout: item.payout,
+    payout: full_item.payout,
     target_rtp,
-    limited,
+    limited: company_limited || user_limited,
+    user_limited,
   };
 };
 

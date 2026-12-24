@@ -30,7 +30,13 @@ import { steeringLastKey } from '@/modules/game-bot/steering-telemetry';
 import { dateRangeEndingAt, shiftDateString } from '@/utils/business-date';
 import { loadLivePayouts } from './house-outcome-plan.services';
 import { HOUSE_PROFIT_PLAYABLE_GAMES } from './house-profit.validation';
-import { houseBalanceConfigSchema, type HouseBalanceInput, type HouseBalanceUpdateBody } from './house-balance.validation';
+import {
+  houseBalanceConfigSchema,
+  type HouseBalanceInput,
+  type HouseBalanceUpdateBody,
+  type PlayerSmallWinsToggleBody,
+} from './house-balance.validation';
+import { evaluateUserRoundWinRule } from '@/modules/game-bot/user-profit-cap';
 
 const AUDIT_ENTITY = 'house_balance_config';
 
@@ -40,6 +46,8 @@ const toJson = (config: HouseBalanceConfig): Prisma.InputJsonObject => ({
   target_margin_pct: config.target_margin_pct,
   use_round_cap: config.use_round_cap,
   monthly_profit_target_coins: config.monthly_profit_target_coins.toString(),
+  monthly_target_day: config.monthly_target_day,
+  max_user_monthly_profit_coins: config.max_user_monthly_profit_coins.toString(),
   rtp_min_pct: config.rtp_min_pct,
   rtp_max_pct: config.rtp_max_pct,
   rtp_override_pct: config.rtp_override_pct,
@@ -176,8 +184,15 @@ const playerFigures = async (business_date: string) => {
   };
 };
 
-/** Month profit per day against the straight-line pace to the target. */
-const monthChart = async (month_start: string, business_date: string, days_in_month: number, target: bigint) => {
+/** Month profit per day against the straight-line pace to the target deadline day (default 20th). */
+const monthChart = async (
+  month_start: string,
+  business_date: string,
+  days_in_month: number,
+  target: bigint,
+  target_day: number,
+) => {
+  const effective_target_day = Math.max(1, Math.min(target_day, days_in_month));
   const rows = await prisma.dailyGameHouseStat.groupBy({
     by: ['stat_date'],
     where: { stat_date: { gte: month_start, lte: business_date }, game_code: { not: ALL_GAMES_CODE } },
@@ -197,10 +212,123 @@ const monthChart = async (month_start: string, business_date: string, days_in_mo
       profit,
       rtp_pct: wagered > 0n ? Number(((Number(wagered - profit) / Number(wagered)) * 100).toFixed(1)) : null,
       cumulative_profit: cumulative,
-      pace_profit: BigInt(Math.round((Number(target) * day) / days_in_month)),
+      pace_profit: BigInt(Math.round((Number(target) * Math.min(day, effective_target_day)) / effective_target_day)),
     });
   }
   return out;
+};
+
+type TopProfitableRow = {
+  user_id: string;
+  month_net: string;
+  lifetime_net: string;
+  small_wins_only: boolean;
+  display_name: string | null;
+  external_user_id: string | null;
+  app_name: string | null;
+};
+
+/** Real players currently in highest profit (this month or lifetime) or manually set to small-wins-only. */
+const topProfitablePlayers = async (
+  month_start: string,
+  business_date: string,
+  day_of_month: number,
+  days_in_month: number,
+  config: HouseBalanceConfig,
+) => {
+  const rows = await prisma.$queryRaw<TopProfitableRow[]>(Prisma.sql`
+    WITH month_totals AS (
+      SELECT user_id, SUM(total_paid_out - total_wagered) AS month_net
+      FROM daily_player_game_stats
+      WHERE stat_date >= ${month_start}
+        AND stat_date <= ${business_date}
+        AND game_code <> ${ALL_GAMES_CODE}
+        AND user_id NOT IN (SELECT id FROM game_bots)
+      GROUP BY user_id
+    ),
+    combined AS (
+      SELECT
+        COALESCE(m.user_id, r.user_id) AS user_id,
+        COALESCE(m.month_net, 0) AS month_net,
+        COALESCE(r.lifetime_net_profit, 0) AS lifetime_net,
+        COALESCE(r.small_wins_only, false) AS small_wins_only
+      FROM month_totals m
+      FULL OUTER JOIN (
+        SELECT user_id, lifetime_net_profit, small_wins_only
+        FROM game_player_risk_states
+        WHERE (lifetime_net_profit > 0 OR small_wins_only = true)
+          AND user_id NOT IN (SELECT id FROM game_bots)
+      ) r ON r.user_id = m.user_id
+      WHERE COALESCE(m.month_net, 0) > 0
+         OR COALESCE(r.lifetime_net_profit, 0) > 0
+         OR COALESCE(r.small_wins_only, false) = true
+    )
+    SELECT
+      c.user_id,
+      c.month_net::text AS month_net,
+      c.lifetime_net::text AS lifetime_net,
+      c.small_wins_only,
+      pu.display_name,
+      pu.external_user_id,
+      pa.app_name
+    FROM combined c
+    LEFT JOIN platform_users pu ON pu.id = c.user_id
+    LEFT JOIN platform_apps pa ON pa.id = pu.platform_app_id
+    ORDER BY c.small_wins_only DESC, GREATEST(c.month_net, c.lifetime_net) DESC
+    LIMIT 15
+  `);
+
+  return rows.map((row) => {
+    const month_net = BigInt(row.month_net);
+    const lifetime_net = BigInt(row.lifetime_net);
+    const rule = evaluateUserRoundWinRule(
+      { user_id: row.user_id, month_net, lifetime_net, small_wins_only: row.small_wins_only },
+      { max_user_monthly_profit_coins: config.max_user_monthly_profit_coins, day_of_month, days_in_month },
+    );
+    return {
+      user_id: row.user_id,
+      display_name: row.display_name,
+      external_user_id: row.external_user_id,
+      app_name: row.app_name,
+      month_net: month_net.toString(),
+      lifetime_net: lifetime_net.toString(),
+      small_wins_only: row.small_wins_only,
+      tier: rule.tier,
+      max_net_win_per_round: rule.max_net_win !== null ? rule.max_net_win.toString() : null,
+    };
+  });
+};
+
+const setPlayerSmallWinsOnly = async (
+  user_id: string,
+  body: PlayerSmallWinsToggleBody,
+  context: AdminAuditContext,
+) => {
+  if (!context.admin_user_id) throw new AppError(httpStatus.UNAUTHORIZED, 'Admin identity is required');
+  if (!isGameApprovalExempt(context.actor_role)) {
+    throw new AppError(httpStatus.FORBIDDEN, 'Only a game admin can change player win limits');
+  }
+  const trimmed = user_id.trim();
+  const bot = await prisma.gameBot.findUnique({ where: { id: trimmed }, select: { id: true } });
+  if (bot) throw new AppError(httpStatus.BAD_REQUEST, 'Bots do not have player profit limits');
+
+  await prisma.$transaction(async (tx) => {
+    const existing = await tx.gamePlayerRiskState.findUnique({ where: { user_id: trimmed } });
+    await tx.gamePlayerRiskState.upsert({
+      where: { user_id: trimmed },
+      create: { user_id: trimmed, small_wins_only: body.small_wins_only },
+      update: { small_wins_only: body.small_wins_only },
+    });
+    await writeAdminAudit(tx, { ...context, outcome: 'success' }, {
+      action: 'house_balance.player_small_wins.updated',
+      entity_type: 'game_player_risk_state',
+      entity_id: trimmed,
+      old_values: { small_wins_only: existing?.small_wins_only ?? false },
+      new_values: { small_wins_only: body.small_wins_only, reason: body.reason ?? 'Toggled from balance system' },
+    });
+  });
+
+  return { user_id: trimmed, small_wins_only: body.small_wins_only };
 };
 
 const dashboard = async () => {
@@ -209,13 +337,20 @@ const dashboard = async () => {
   const pacing = pacingFor(config, month);
   const daily = dailyPacingFor(config, month);
   const paced_pct = config.pacing_mode === 'daily_margin' ? daily.rtp_pct : pacing.rtp_pct;
-  const [games, players, chart, pending_rows] = await Promise.all([
+  const [games, players, chart, pending_rows, top_profitable_players] = await Promise.all([
     gameLimits(),
     playerFigures(month.business_date),
-    monthChart(month.month_start, month.business_date, month.days_in_month, config.monthly_profit_target_coins),
+    monthChart(
+      month.month_start,
+      month.business_date,
+      month.days_in_month,
+      config.monthly_profit_target_coins,
+      config.monthly_target_day,
+    ),
     prisma.$queryRaw<Array<{ pending: string }>>(Prisma.sql`
       SELECT COALESCE(SUM(GREATEST(0, (reserved_payout - actual_payout) - (reserved_stake - actual_stake))), 0)::text AS pending
       FROM house_outcome_plan_rounds WHERE status = 'reserved'`),
+    topProfitablePlayers(month.month_start, month.business_date, month.day_of_month, month.days_in_month, config),
   ]);
   const last_decisions = redisClient.isReady
     ? await Promise.all(
@@ -275,9 +410,10 @@ const dashboard = async () => {
       games,
     },
     players,
+    top_profitable_players,
     chart,
     last_decisions,
   };
 };
 
-export default { getBalanceConfig, update, history, dashboard };
+export default { getBalanceConfig, update, history, dashboard, setPlayerSmallWinsOnly };

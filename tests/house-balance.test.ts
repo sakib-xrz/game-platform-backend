@@ -11,6 +11,7 @@ import {
   monthOf,
   pacedRtp,
   remainingMonthDays,
+  remainingTargetDays,
   worstCaseSingleWin,
 } from '@/modules/game-bot/house-balance';
 import { humanPayouts, tiltedChances } from '@/modules/game-bot/outcome-plan-picker';
@@ -54,33 +55,41 @@ const basePacing = {
 };
 
 describe('balance pacing', () => {
-  it('asks for the house edge that lands the month on target', () => {
-    // 15 lakh over 30 days × 27 lakh/day = 81M → 1.85% edge.
+  it('asks for the house edge that fills the monthly target by the 20th', () => {
+    // 15 lakh over 20 target days × 27 lakh/day = 54M → 2.78% edge (97.22% RTP).
     const pacing = pacedRtp(basePacing);
-    expect(pacing.rtp_pct).toBeCloseTo(98.15, 1);
+    expect(pacing.rtp_pct).toBeCloseTo(97.22, 1);
+    expect(pacing.target_days).toBe(20);
+    expect(pacing.remaining_target_days).toBe(20);
     expect(pacing.target_reached).toBe(false);
   });
 
-  it('pays more back when the month is ahead, less when behind, inside the bounds', () => {
+  it('pays more back when ahead of the 20-day pace, less when behind, inside bounds', () => {
+    // Day 10 of 20-day target window: pace_profit = 7.5 lakh.
     const ahead = pacedRtp({ ...basePacing, month_profit: 1_200_000n, days_elapsed: 10, remaining_days: 20 });
     const behind = pacedRtp({ ...basePacing, month_profit: -500_000n, days_elapsed: 10, remaining_days: 20 });
-    expect(ahead.rtp_pct).toBeGreaterThan(99);
-    expect(ahead.ahead_by).toBe(700_000n);
-    expect(behind.rtp_pct).toBeLessThan(97);
+    expect(ahead.rtp_pct).toBeGreaterThan(98.5);
+    expect(ahead.ahead_by).toBe(450_000n);
+    expect(behind.rtp_pct).toBeLessThan(95);
     expect(behind.rtp_pct).toBeGreaterThanOrEqual(90);
-    const very_behind = pacedRtp({ ...basePacing, month_profit: -5_000_000n, days_elapsed: 29, remaining_days: 1 });
+    const very_behind = pacedRtp({ ...basePacing, month_profit: -5_000_000n, days_elapsed: 25, remaining_days: 5 });
     expect(very_behind.rtp_pct).toBe(90);
   });
 
-  it('runs at the max once the target is reached', () => {
-    const pacing = pacedRtp({ ...basePacing, month_profit: 1_600_000n, days_elapsed: 12, remaining_days: 18 });
-    expect(pacing.target_reached).toBe(true);
-    expect(pacing.rtp_pct).toBe(100);
+  it('preserves the target after reaching it even when rtp_max_pct > 100', () => {
+    const at_target = pacedRtp({ ...basePacing, rtp_max_pct: 110, month_profit: 1_500_000n, days_elapsed: 20, remaining_days: 10 });
+    expect(at_target.target_reached).toBe(true);
+    expect(at_target.rtp_pct).toBe(100);
+
+    const capped_100 = pacedRtp({ ...basePacing, month_profit: 1_600_000n, days_elapsed: 12, remaining_days: 18 });
+    expect(capped_100.target_reached).toBe(true);
+    expect(capped_100.rtp_pct).toBe(100);
   });
 
-  it('falls back to the month rate when there is no history', () => {
+  it('falls back to the month rate within the 20-day target window when there is no history', () => {
     const pacing = pacedRtp({ ...basePacing, avg_daily_wager: 0n, month_wagered: 5_000_000n, days_elapsed: 2, remaining_days: 28 });
-    expect(pacing.expected_remaining_wager).toBe(70_000_000n);
+    // 2.5M/day × 18 remaining days until day 20 = 45M.
+    expect(pacing.expected_remaining_wager).toBe(45_000_000n);
   });
 
   it('uses the manual override when set', () => {
@@ -93,10 +102,13 @@ describe('balance pacing', () => {
 });
 
 describe('dates', () => {
-  it('knows the month', () => {
+  it('knows the month and the 20th deadline window', () => {
     expect(monthOf('2026-12-05')).toEqual({ month_start: '2026-12-01', days_in_month: 31, day_of_month: 5 });
     expect(monthOf('2027-02-10').days_in_month).toBe(28);
     expect(remainingMonthDays('2026-12-31', 0.5)).toBe(0.5);
+    expect(remainingTargetDays('2026-12-01', 0, 20)).toBe(20);
+    expect(remainingTargetDays('2026-12-20', 0.5, 20)).toBe(0.5);
+    expect(remainingTargetDays('2026-12-24', 0.5, 20)).toBe(0);
   });
 
   it('measures the business day in Dhaka', () => {
@@ -145,24 +157,25 @@ describe('win style', () => {
 });
 
 describe('a simulated month', () => {
-  it('lands near the target and never breaks the global limits', () => {
+  it('fills the profit target by day 20 and preserves it when play drops on days 21–30', () => {
     const random = seeded(11);
-    const config = { ...DEFAULT_HOUSE_BALANCE_CONFIG, enabled: true, pacing_mode: 'monthly_target' as const, rtp_max_pct: 100 };
+    const config = { ...DEFAULT_HOUSE_BALANCE_CONFIG, enabled: true, pacing_mode: 'monthly_target' as const, rtp_max_pct: 110 };
     const days = 30;
-    const rounds_per_day = 600;
-    // A whale and a crowd of small players, ~2.7M a day together.
+    // A whale and a crowd of small players, ~2.7M a day on days 1–20, dropping 70% on days 21–30.
     const table = [
       bet('whale', 'STEAK', 2_000), bet('whale', 'HAM', 1_000), bet('whale', 'TOMATO', 500),
       ...Array.from({ length: 12 }, (_, i) => bet(`p${i}`, GREEDY[i % GREEDY.length]!.id, 60)),
     ];
     let month_profit = 0n;
     let month_wagered = 0n;
-    let worst_day = 0n;
+    let profit_at_day_20 = 0n;
     for (let day = 0; day < days; day += 1) {
+      const rounds_today = day < 20 ? 640 : 180; // sharp drop in user play after the 20th
       let today_profit = 0n;
       const today = { wagered: 0n, paid_out: 0n };
       const pacing = pacedRtp({
         target: config.monthly_profit_target_coins,
+        target_day: config.monthly_target_day,
         month_profit,
         month_wagered,
         avg_daily_wager: 2_700_000n,
@@ -172,7 +185,7 @@ describe('a simulated month', () => {
         rtp_min_pct: config.rtp_min_pct,
         rtp_max_pct: config.rtp_max_pct,
       });
-      for (let round = 0; round < rounds_per_day; round += 1) {
+      for (let round = 0; round < rounds_today; round += 1) {
         const room = globalLossRoom({
           global_daily_loss_limit: config.global_daily_loss_limit_coins,
           today_profit,
@@ -194,14 +207,15 @@ describe('a simulated month', () => {
         today.paid_out += pick.payout;
         today_profit += stake - pick.payout;
       }
-      if (today_profit < worst_day) worst_day = today_profit;
       month_profit += today_profit;
       month_wagered += today.wagered;
+      if (day === 19) profit_at_day_20 = month_profit;
       expect(today_profit).toBeGreaterThanOrEqual(-config.global_daily_loss_limit_coins);
       expect(month_profit).toBeGreaterThanOrEqual(config.month_floor_coins);
     }
-    // Within ±10 lakh of 15 lakh on ~80M wagered (the draws stay random).
-    expect(Number(month_profit)).toBeGreaterThan(500_000);
+    // Reaches ~15 lakh by day 20, and holds onto it through day 30 even with rtp_max_pct = 110.
+    expect(Number(profit_at_day_20)).toBeGreaterThan(900_000);
+    expect(Number(month_profit)).toBeGreaterThan(1_000_000);
     expect(Number(month_profit)).toBeLessThan(2_500_000);
   });
 });
@@ -212,6 +226,9 @@ describe('admin validation', () => {
     expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, rtp_min_pct: 99, rtp_max_pct: 95 })).toThrow();
     expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, rtp_max_pct: 140 })).toThrow();
     expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, target_margin_pct: 25 })).toThrow();
+    expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, monthly_target_day: 0 })).toThrow();
+    expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, monthly_target_day: 32 })).toThrow();
+    expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, max_user_monthly_profit_coins: -1n })).toThrow();
     expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, pacing_mode: "x" })).toThrow();
     expect(() => houseBalanceConfigSchema.parse({ ...DEFAULT_HOUSE_BALANCE_CONFIG, win_style: 'x' })).toThrow();
   });

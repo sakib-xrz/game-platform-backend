@@ -34,7 +34,14 @@ import { loadPlanStatsForDates } from './outcome-plan.service';
 import { pickFairWinner, rtpPctToBps } from './fair-outcome';
 import { loadSpecialStatsForDates } from '@/modules/special-rounds/special-round.stats';
 import { WIN_STYLE_SHAPE, balanceRtpBps, balanceRtpPct, type HouseBalanceConfig } from './house-balance';
-import { loadGlobalLossRoom, loadHouseBalanceConfig, loadPacing, recordInflightLoss } from './house-balance.service';
+import {
+  loadGlobalLossRoom,
+  loadHouseBalanceConfig,
+  loadPacing,
+  loadUserRoundWinRules,
+  recordInflightLoss,
+} from './house-balance.service';
+import { applyUserProfitCaps, selectTableRtpView } from './user-profit-cap';
 
 type SelectInput = {
   options: BiasedOption[];
@@ -119,18 +126,20 @@ const selectFairRoundWinner = async (
   config: HouseProfitConfigData,
   input: SelectInput & { game_code: string },
   balance: HouseBalanceConfig | null = null,
+  balance_for_caps: HouseBalanceConfig | null = balance,
 ): Promise<RoundWinner> => {
   const stat_date = getTodayDateString();
   const human_user_ids = [...new Set(input.bets.filter((bet) => !bet.is_bot).map((bet) => bet.user_id))];
-  const [game_room, today_full, today_plan, today_special, win_targets, global_room, pacing] = await Promise.all([
+  const [game_room, today_full, today_plan, today_special, win_targets, global_room, pacing, user_rules] = await Promise.all([
     loadDailyRoom(input.game_code, stat_date, config.max_daily_loss_coins),
     getDailyHouseStat(input.game_code, stat_date),
     loadPlanStatsForDates(input.game_code, [stat_date]),
     loadSpecialStatsForDates(input.game_code, [stat_date]),
-    // The balance system has no per-player rules: admin win targets are ignored.
+    // The balance system has no manual win targets; fair mode still checks them inside user profit caps.
     balance ? Promise.resolve([]) : loadActiveWinTargets(human_user_ids, input.game_code),
     balance ? loadGlobalLossRoom(balance, input.game_code) : Promise.resolve(null),
     balance && balance.rtp_override_pct === null ? loadPacing(balance) : Promise.resolve(null),
+    balance_for_caps ? loadUserRoundWinRules(human_user_ids, balance_for_caps) : Promise.resolve(new Map()),
   ]);
   // Plan rounds and special rounds are left out, so neither is clawed back.
   const today = withoutPlanRounds(withoutPlanRounds(today_full, today_plan), today_special);
@@ -143,10 +152,11 @@ const selectFairRoundWinner = async (
     ? balanceRtpBps(balanceRtpPct(balance, pacing?.pacing ?? null, config.target_player_rtp_pct))
     : rtpPctToBps(config.target_player_rtp_pct);
 
-  // An admin win target still comes first, but only inside the money limits.
+  // An admin win target still comes first, inside both money limits and per-user monthly profit caps.
   if (win_targets.length) {
     const { stake, payouts } = humanPayouts(input.options, input.bets);
-    const { allowed } = applyLimits(payouts, stake, limits);
+    const { allowed: company_allowed } = applyLimits(payouts, stake, limits);
+    const { allowed } = applyUserProfitCaps(company_allowed, input.bets, user_rules);
     const target_pick = pickTargetWinner(allowed.map((item) => item.option), input.bets, win_targets);
     if (target_pick) {
       logger.info('player_win_target_round', { game_code: input.game_code, target_id: target_pick.target_id, user_id: target_pick.user_id });
@@ -164,6 +174,7 @@ const selectFairRoundWinner = async (
       ? { wagered: 0n, paid_out: 0n }
       : { wagered: today.total_wagered, paid_out: today.total_paid_out },
     limits,
+    user_rules,
     shape: balance ? WIN_STYLE_SHAPE[balance.win_style] : 0,
   });
 
@@ -175,7 +186,7 @@ const selectFairRoundWinner = async (
   const source = balance
     ? balance.rtp_override_pct !== null
       ? `balance system, manual RTP ${(target_rtp_bps / 100).toFixed(1)}%`
-      : `balance system (${balance.pacing_mode === 'daily_margin' ? `daily margin ${balance.target_margin_pct}%` : 'monthly target'}), paced RTP ${(target_rtp_bps / 100).toFixed(1)}%, style ${balance.win_style}, loss room ${daily_room}, round cap ${round_cap > 0n ? round_cap : 'off'}`
+      : `balance system (${balance.pacing_mode === 'daily_margin' ? `daily margin ${balance.target_margin_pct}%` : `monthly target by day ${balance.monthly_target_day}`}), paced RTP ${(target_rtp_bps / 100).toFixed(1)}%, style ${balance.win_style}, loss room ${daily_room}, round cap ${round_cap > 0n ? round_cap : 'off'}`
     : `player RTP target ${(target_rtp_bps / 100).toFixed(1)}%`;
   void recordSteeringDecision(input.game_code, {
     mode: balance ? 'BALANCE_RTP' : 'FAIR_RTP',
@@ -183,7 +194,7 @@ const selectFairRoundWinner = async (
     max_allowed_human_payout: round_cap,
     target_human_win_rate: 0,
     big_wins_mode: config.big_wins_mode,
-    reason: `Fair odds, ${source} (this round ${(pick.target_rtp * 100).toFixed(1)}%; limited by money limits: ${pick.limited ? 'yes' : 'no'})`,
+    reason: `Fair odds, ${source} (this round ${(pick.target_rtp * 100).toFixed(1)}%; limited: ${pick.limited ? 'yes' : 'no'}; user profit cap active: ${pick.user_limited ? 'yes' : 'no'})`,
   });
 
   return { option_id: pick.option_id, algorithm_suffix: pick.algorithm_suffix, entropy_digest: pick.entropy_digest };
@@ -192,13 +203,14 @@ const selectFairRoundWinner = async (
 export const selectRoundWinner = async (
   input: SelectInput,
 ): Promise<RoundWinner> => {
+  let balance_config: HouseBalanceConfig | null = null;
   if (input.game_code && input.bets.some((bet) => !bet.is_bot && bet.amount > 0n)) {
     // Balance system on: every game uses fair odds at the paced RTP; plans,
     // win targets and the steered engine are all bypassed.
-    const balance = await loadHouseBalanceConfig();
-    if (balance.enabled) {
+    balance_config = await loadHouseBalanceConfig();
+    if (balance_config.enabled) {
       const config = await loadGameHouseProfitConfig(input.game_code);
-      return selectFairRoundWinner(config, { ...input, game_code: input.game_code }, balance);
+      return selectFairRoundWinner(config, { ...input, game_code: input.game_code }, balance_config, balance_config);
     }
 
     const plan = await loadPlanForRound(input.game_code, input.round_started_at ?? null);
@@ -207,15 +219,28 @@ export const selectRoundWinner = async (
     // Unlike the steered path, a config read error must not fall back to
     // other rules: loadGameHouseProfitConfig throws and the worker retries.
     const config = await loadGameHouseProfitConfig(input.game_code);
-    if (config.outcome_mode === 'fair') return selectFairRoundWinner(config, { ...input, game_code: input.game_code });
+    if (config.outcome_mode === 'fair') {
+      return selectFairRoundWinner(config, { ...input, game_code: input.game_code }, null, balance_config);
+    }
   }
 
   const human_ids = input.bets.filter((bet) => !bet.is_bot).map((bet) => bet.user_id);
+  const effective_balance = balance_config ?? (human_ids.length ? await loadHouseBalanceConfig() : null);
+  const user_rules =
+    effective_balance && human_ids.length && input.policy.enabled
+      ? await loadUserRoundWinRules(human_ids, effective_balance)
+      : new Map();
+  const capOptions = (opts: BiasedOption[]): BiasedOption[] => {
+    if (!user_rules.size || !opts.length) return opts;
+    const { payouts } = humanPayouts(opts, input.bets);
+    return applyUserProfitCaps(payouts, input.bets, user_rules).allowed.map((entry) => entry.option);
+  };
+
   // Admin "let this player win back N coins" targets for players in this round.
   const win_targets = await loadActiveWinTargets(human_ids, input.game_code ?? 'default');
   const targetPick = () => {
     if (!win_targets.length) return null;
-    const pick = pickTargetWinner(input.options, input.bets, win_targets);
+    const pick = pickTargetWinner(capOptions(input.options), input.bets, win_targets);
     if (pick) logger.info('player_win_target_round', { game_code: input.game_code, target_id: pick.target_id, user_id: pick.user_id });
     return pick;
   };
@@ -243,7 +268,7 @@ export const selectRoundWinner = async (
 
   const allowedSet = new Set(steering.allowed_option_ids);
   const constrainedOptions = input.options.filter((o) => allowedSet.has(o.id));
-  const optionsToUse = constrainedOptions.length ? constrainedOptions : input.options;
+  const optionsToUse = capOptions(constrainedOptions.length ? constrainedOptions : input.options);
 
   // big_wins_mode scales how generous jackpots and the round payout cap are.
   const big_wins = BIG_WINS_MULTIPLIER[steering.big_wins_mode] ?? BIG_WINS_MULTIPLIER.balanced;
@@ -252,14 +277,16 @@ export const selectRoundWinner = async (
     input.policy.max_human_payout_per_round,
     steering.big_wins_mode,
   );
+  const base_rate =
+    typeof steering.target_human_win_rate === 'number'
+      ? steering.target_human_win_rate
+      : input.policy.target_human_win_rate;
+  const rtp_view = user_rules.size ? selectTableRtpView(input.bets, user_rules, 4_000) : null;
 
   return pickBiasedWinner({
     options: optionsToUse,
     bets: input.bets,
-    target_human_win_rate:
-      typeof steering.target_human_win_rate === 'number'
-        ? steering.target_human_win_rate
-        : input.policy.target_human_win_rate,
+    target_human_win_rate: rtp_view?.throttled_only ? Math.min(base_rate, 0.08) : base_rate,
     min_human_bets_before_bias: input.policy.min_human_bets_before_bias,
     max_human_payout_per_round: scaledMaxPayout,
     cooling_user_ids: risk.cooling_user_ids,

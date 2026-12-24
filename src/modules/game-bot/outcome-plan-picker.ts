@@ -128,6 +128,7 @@ export const tiltedChances = (
   stake: bigint,
   rtp: number,
   shape = 0,
+  log_penalties?: readonly number[],
 ): { chances: number[]; reachable: boolean } => {
   if (!items.length || stake <= 0n) throw new Error('Nothing to choose from');
   const ratios = items.map((item) => Number((item.payout * RATIO_SCALE) / stake) / Number(RATIO_SCALE));
@@ -135,7 +136,7 @@ export const tiltedChances = (
   const max = Math.max(...ratios);
   const span = Math.max(max - min, 1);
   const log_weights = items.map((item, i) => {
-    const base = Math.log(Number(item.option.probability_weight > 0n ? item.option.probability_weight : 1n));
+    const base = Math.log(Number(item.option.probability_weight > 0n ? item.option.probability_weight : 1n)) - (log_penalties?.[i] ?? 0);
     return shape ? base - (shape * (ratios[i]! - rtp) ** 2) / span ** 2 : base;
   });
 
@@ -196,10 +197,11 @@ export const pickPlanWinner = (input: {
   stake: bigint;
   target_rtp_bps: number;
   totals: { wagered: bigint; paid_out: bigint };
+  log_penalties?: readonly number[];
   random?: Random;
 }): PlanPick => {
   const target_rtp = correctedRtp(input.target_rtp_bps, input.totals, input.stake);
-  const { chances } = tiltedChances(input.allowed, input.stake, target_rtp);
+  const { chances } = tiltedChances(input.allowed, input.stake, target_rtp, 0, input.log_penalties);
   const { item, entropy_digest } = drawOption(input.allowed, chances, input.random);
   return { option_id: item.option.id, entropy_digest, payout: item.payout, target_rtp };
 };

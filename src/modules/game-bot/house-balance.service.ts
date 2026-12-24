@@ -7,6 +7,8 @@ import { dateRangeEndingAt, shiftDateString } from '@/utils/business-date';
 import { ALL_GAMES_CODE, getTodayDateString } from './profit-steering.service';
 import {
   DEFAULT_HOUSE_BALANCE_CONFIG,
+  DEFAULT_MAX_USER_MONTHLY_PROFIT_COINS,
+  DEFAULT_MONTHLY_TARGET_DAY,
   PACING_MODES,
   WIN_STYLES,
   dailyMarginRtp,
@@ -20,6 +22,11 @@ import {
   type PacingMode,
   type WinStyle,
 } from './house-balance';
+import {
+  buildUserRoundWinRules,
+  type UserProfitHistory,
+  type UserRoundWinRule,
+} from './user-profit-cap';
 
 export const HOUSE_BALANCE_ID = 'global';
 
@@ -37,6 +44,8 @@ type Row = {
   target_margin_pct: number;
   use_round_cap: boolean;
   monthly_profit_target_coins: bigint;
+  monthly_target_day?: number;
+  max_user_monthly_profit_coins?: bigint;
   rtp_min_pct: number;
   rtp_max_pct: number;
   rtp_override_pct: number | null;
@@ -53,6 +62,8 @@ export const rowToBalanceConfig = (row: Row | null): HouseBalanceConfig =>
         target_margin_pct: row.target_margin_pct,
         use_round_cap: row.use_round_cap,
         monthly_profit_target_coins: row.monthly_profit_target_coins,
+        monthly_target_day: row.monthly_target_day ?? DEFAULT_MONTHLY_TARGET_DAY,
+        max_user_monthly_profit_coins: row.max_user_monthly_profit_coins ?? DEFAULT_MAX_USER_MONTHLY_PROFIT_COINS,
         rtp_min_pct: row.rtp_min_pct,
         rtp_max_pct: row.rtp_max_pct,
         rtp_override_pct: row.rtp_override_pct,
@@ -63,7 +74,7 @@ export const rowToBalanceConfig = (row: Row | null): HouseBalanceConfig =>
     : DEFAULT_HOUSE_BALANCE_CONFIG;
 
 const isMissingTable = (error: unknown): boolean =>
-  error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2021';
+  error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2021' || error.code === 'P2022');
 
 let config_cache: { at: number; value: HouseBalanceConfig } | null = null;
 
@@ -172,6 +183,7 @@ export const loadMonthFigures = async (now = new Date()): Promise<MonthFigures> 
 export const pacingFor = (balance: HouseBalanceConfig, month: MonthFigures): Pacing =>
   pacedRtp({
     target: balance.monthly_profit_target_coins,
+    target_day: balance.monthly_target_day,
     month_profit: month.month_profit,
     month_wagered: month.month_wagered,
     avg_daily_wager: month.avg_daily_wager,
@@ -210,6 +222,7 @@ export const loadPacing = async (balance: HouseBalanceConfig): Promise<AnyPacing
     balance.pacing_mode,
     balance.target_margin_pct,
     balance.monthly_profit_target_coins,
+    balance.monthly_target_day,
     balance.rtp_min_pct,
     balance.rtp_max_pct,
   ].join('|');
@@ -291,5 +304,70 @@ export const loadGlobalLossRoom = async (balance: HouseBalanceConfig, game_code:
     month_profit: BigInt(row.month_profit),
     month_floor: balance.month_floor_coins,
     pending: BigInt(row.pending) + inflight,
+  });
+};
+
+/**
+ * Load month-to-date net profit, lifetime net profit, and small-wins-only flag
+ * for the real players in a round, and turn them into per-round win rules.
+ */
+export const loadUserRoundWinRules = async (
+  user_ids: readonly string[],
+  balance: Pick<HouseBalanceConfig, 'max_user_monthly_profit_coins'>,
+  now = new Date(),
+): Promise<Map<string, UserRoundWinRule>> => {
+  const unique_ids = [...new Set(user_ids.filter(Boolean))];
+  if (!unique_ids.length) return new Map();
+
+  const business_date = getTodayDateString(now);
+  const { month_start, day_of_month, days_in_month } = monthOf(business_date);
+
+  const [month_rows, risk_rows] = await Promise.all([
+    prisma.dailyPlayerGameStat.groupBy({
+      by: ['user_id'],
+      where: {
+        user_id: { in: unique_ids },
+        stat_date: { gte: month_start, lte: business_date },
+        game_code: { not: ALL_GAMES_CODE },
+      },
+      _sum: { total_wagered: true, total_paid_out: true },
+    }),
+    prisma.gamePlayerRiskState
+      .findMany({
+        where: { user_id: { in: unique_ids } },
+        select: { user_id: true, lifetime_net_profit: true, small_wins_only: true },
+      })
+      .catch(async (error) => {
+        if (!isMissingTable(error)) throw error;
+        const fallback = await prisma.gamePlayerRiskState.findMany({
+          where: { user_id: { in: unique_ids } },
+          select: { user_id: true, lifetime_net_profit: true },
+        });
+        return fallback.map((row) => ({ ...row, small_wins_only: false }));
+      }),
+  ]);
+
+  const month_by_user = new Map(
+    month_rows.map((row) => [
+      row.user_id,
+      (row._sum.total_paid_out ?? 0n) - (row._sum.total_wagered ?? 0n),
+    ]),
+  );
+  const risk_by_user = new Map(risk_rows.map((row) => [row.user_id, row]));
+
+  const histories: UserProfitHistory[] = unique_ids.map((user_id) => {
+    const risk = risk_by_user.get(user_id);
+    return {
+      user_id,
+      month_net: month_by_user.get(user_id) ?? 0n,
+      lifetime_net: risk?.lifetime_net_profit ?? 0n,
+      small_wins_only: risk?.small_wins_only ?? false,
+    };
+  });
+
+  return buildUserRoundWinRules(histories, {
+    max_user_monthly_profit_coins: balance.max_user_monthly_profit_coins,
+    day_of_month,
+    days_in_month,
   });
 };

@@ -44,6 +44,10 @@ export type HouseBalanceConfig = {
   /** Also apply each game's per-round payout cap (off = no fixed maximum win). */
   use_round_cap: boolean;
   monthly_profit_target_coins: bigint;
+  /** Day of the month (1–31) by which monthly_profit_target_coins must be filled. */
+  monthly_target_day: number;
+  /** Max net profit any single player may hold in a calendar month (0 = disabled). */
+  max_user_monthly_profit_coins: bigint;
   rtp_min_pct: number;
   rtp_max_pct: number;
   /** When set, this RTP is used instead of the paced one. */
@@ -55,12 +59,17 @@ export type HouseBalanceConfig = {
   win_style: WinStyle;
 };
 
+export const DEFAULT_MONTHLY_TARGET_DAY = 20;
+export const DEFAULT_MAX_USER_MONTHLY_PROFIT_COINS = 1_000_000n;
+
 export const DEFAULT_HOUSE_BALANCE_CONFIG: HouseBalanceConfig = {
   enabled: false,
   pacing_mode: 'daily_margin',
   target_margin_pct: 3,
   use_round_cap: false,
   monthly_profit_target_coins: 1_500_000n,
+  monthly_target_day: DEFAULT_MONTHLY_TARGET_DAY,
+  max_user_monthly_profit_coins: DEFAULT_MAX_USER_MONTHLY_PROFIT_COINS,
   rtp_min_pct: 90,
   rtp_max_pct: 110,
   rtp_override_pct: null,
@@ -73,6 +82,8 @@ export const DEFAULT_HOUSE_BALANCE_CONFIG: HouseBalanceConfig = {
 export const RTP_LIMITS = { min: 80, max: 130 } as const;
 /** Allowed daily margin, in percent. Negative = the company aims to pay out more than it takes in. */
 export const MARGIN_LIMITS = { min: -10, max: 20 } as const;
+/** Allowed target deadline day of the month. */
+export const TARGET_DAY_LIMITS = { min: 1, max: 31 } as const;
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
@@ -92,8 +103,26 @@ export const remainingMonthDays = (business_date: string, day_fraction_done: num
   return days_in_month - day_of_month + (1 - clamp(day_fraction_done, 0, 1));
 };
 
+/**
+ * Days left until the end of `target_day` (default 20th of the month),
+ * because play volume drops after the 20th so 100% of the monthly profit
+ * target must be earned within days 1..target_day.
+ */
+export const remainingTargetDays = (
+  business_date: string,
+  day_fraction_done: number,
+  target_day = DEFAULT_MONTHLY_TARGET_DAY,
+): number => {
+  const { days_in_month, day_of_month } = monthOf(business_date);
+  const effective_target_day = clamp(Math.round(target_day), 1, days_in_month);
+  const elapsed = day_of_month - 1 + clamp(day_fraction_done, 0, 1);
+  return Math.max(0, effective_target_day - elapsed);
+};
+
 export type PacingInput = {
   target: bigint;
+  /** Day of month (1–31) by which the full monthly target must be filled (default 20). */
+  target_day?: number;
   month_profit: bigint;
   month_wagered: bigint;
   /** Average real-player wager per day lately (for example the last 30 days). */
@@ -110,34 +139,61 @@ export type Pacing = {
   rtp_pct: number;
   /** RTP before the admin bounds were applied (may be outside them). */
   raw_rtp_pct: number;
-  /** Where profit "should" be today on a straight line to the target. */
+  /** Where profit "should" be today on a straight line to the target deadline day. */
   pace_profit: bigint;
   /** Month profit minus pace (positive = ahead). */
   ahead_by: bigint;
   expected_remaining_wager: bigint;
+  /** Effective day of month by which the target is paced (e.g. 20). */
+  target_days: number;
+  /** Remaining days until the target deadline day (0 after the deadline). */
+  remaining_target_days: number;
   target_reached: boolean;
 };
 
-/** The player RTP that lands this month on the profit target. */
+/**
+ * The player RTP that fills 100% of the monthly profit target by `target_day`
+ * (default 20th), and then preserves that target over the low-volume tail of
+ * the month (days 21–30/31) without bleeding profit back below target.
+ */
 export const pacedRtp = (input: PacingInput): Pacing => {
   const lo = Math.min(input.rtp_min_pct, input.rtp_max_pct);
   const hi = Math.max(input.rtp_min_pct, input.rtp_max_pct);
-  const share = input.days_in_month > 0 ? clamp(input.days_elapsed / input.days_in_month, 0, 1) : 1;
+  const target_days =
+    input.days_in_month > 0
+      ? clamp(Math.round(input.target_day ?? DEFAULT_MONTHLY_TARGET_DAY), 1, input.days_in_month)
+      : DEFAULT_MONTHLY_TARGET_DAY;
+  const share = target_days > 0 ? clamp(input.days_elapsed / target_days, 0, 1) : 1;
   const pace_profit = BigInt(Math.round(Number(input.target) * share));
   const target_reached = input.month_profit >= input.target;
 
-  // Expected remaining wager: recent daily average over the days left. Early
-  // in a month with no history the month's own rate is used instead.
+  // Expected remaining wager inside the target window (days 1..target_day).
   let per_day = input.avg_daily_wager;
   if (per_day <= 0n && input.days_elapsed > 0) {
     per_day = BigInt(Math.round(Number(input.month_wagered) / input.days_elapsed));
   }
-  const expected_remaining_wager = BigInt(Math.max(0, Math.round(Number(per_day) * Math.max(0, input.remaining_days))));
+  const remaining_target_days = Math.max(0, target_days - Math.max(0, input.days_elapsed));
+  const expected_remaining_wager = BigInt(Math.max(0, Math.round(Number(per_day) * remaining_target_days)));
 
   let raw_rtp_pct: number;
-  if (target_reached) raw_rtp_pct = hi;
-  else if (expected_remaining_wager <= 0n) raw_rtp_pct = lo;
-  else raw_rtp_pct = 100 - (Number(input.target - input.month_profit) / Number(expected_remaining_wager)) * 100;
+  if (target_reached) {
+    // Once the target is filled, run at break-even (100%) plus at most a gentle
+    // return of any surplus above `target` over the remaining month, so we
+    // never give back the target profit itself when rtp_max_pct > 100.
+    const surplus = input.month_profit - input.target;
+    const tail_wager = BigInt(Math.max(Number(per_day), Math.round(Number(per_day) * Math.max(1, input.remaining_days))));
+    raw_rtp_pct = tail_wager > 0n ? 100 + (Number(surplus) / Number(tail_wager)) * 100 : 100;
+  } else if (expected_remaining_wager > 0n) {
+    raw_rtp_pct = 100 - (Number(input.target - input.month_profit) / Number(expected_remaining_wager)) * 100;
+  } else if (per_day > 0n && input.remaining_days > 0) {
+    // Past the 20th deadline and still below target: recover quickly over a
+    // short quarter-day window (clamps to rtp_min_pct on any real shortfall,
+    // while avoiding violent oscillation on a tiny 1-round dip).
+    const catchup_wager = Math.max(1, Math.round(Number(per_day) * Math.min(0.25, input.remaining_days)));
+    raw_rtp_pct = 100 - (Number(input.target - input.month_profit) / catchup_wager) * 100;
+  } else {
+    raw_rtp_pct = lo;
+  }
 
   return {
     rtp_pct: Number(clamp(raw_rtp_pct, lo, hi).toFixed(2)),
@@ -145,6 +201,8 @@ export const pacedRtp = (input: PacingInput): Pacing => {
     pace_profit,
     ahead_by: input.month_profit - pace_profit,
     expected_remaining_wager,
+    target_days,
+    remaining_target_days: Number(remaining_target_days.toFixed(3)),
     target_reached,
   };
 };

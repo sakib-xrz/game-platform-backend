@@ -4,7 +4,7 @@ import { requireAdminIdempotency } from '@/middlewares/admin-idempotency';
 import validateRequest from '@/middlewares/validate-request';
 import HouseOutcomePlanRoutes from './house-outcome-plan.routes';
 import HouseBalanceController from './house-balance.controller';
-import { houseBalanceUpdateSchema } from './house-balance.validation';
+import { houseBalanceUpdateSchema, playerSmallWinsToggleSchema } from './house-balance.validation';
 import HouseProfitAdminController from './house-profit.controller';
 import {
   houseProfitApplySchema,
@@ -26,6 +26,13 @@ HouseProfitAdminRoutes.put(
   requireAdminIdempotency('game.house_balance.update'),
   validateRequest(houseBalanceUpdateSchema),
   HouseBalanceController.update,
+);
+HouseProfitAdminRoutes.put(
+  '/balance/players/:user_id/small-wins',
+  requireAdminPermission('house_profit.manage'),
+  requireAdminIdempotency('game.house_balance.player_small_wins'),
+  validateRequest(playerSmallWinsToggleSchema),
+  HouseBalanceController.setPlayerSmallWinsOnly,
 );
 HouseProfitAdminRoutes.get('/overview', requireAdminPermission('game.read'), validateRequest(houseProfitOverviewSchema), HouseProfitAdminController.getOverview);
 HouseProfitAdminRoutes.get('/live', requireAdminPermission('game.read'), HouseProfitAdminController.getLive);
