@@ -1,6 +1,6 @@
 /**
  * Admin API for special rounds, mounted at /admin/games/special-rounds/:game_code
- * (game_code: greedy | greedy-classic).
+ * (game_code: greedy | greedy-classic), plus /global: one on/off switch for all games.
  */
 import express, { type Request, type Response } from 'express';
 import httpStatus from 'http-status';
@@ -14,7 +14,9 @@ import catchAsync from '@/utils/catch-async';
 import sendResponse from '@/utils/send-response';
 import { SPECIAL_ROUND_GAME_CODES, isSpecialRoundGameCode, type SpecialRoundGameCode } from './special-round.definitions';
 import {
+  getSpecialGlobalSwitch,
   getSpecialRoundOverview,
+  updateSpecialGlobalSwitch,
   previewSpecialSettings,
   specialSettingsHistory,
   triggerSpecialRound,
@@ -51,6 +53,9 @@ export const specialTriggerSchema = z.object({
   body: z.object({ special_type: z.string().trim().min(1).max(32), reason: z.string().trim().min(3).max(500) }).strict(),
 });
 export const specialParamSchema = z.object({ params });
+export const specialGlobalUpdateSchema = z.object({
+  body: z.object({ enabled: z.boolean(), reason: z.string().trim().min(3).max(500) }).strict(),
+});
 
 const gameOf = (req: Request): SpecialRoundGameCode => {
   const value = String(req.params.game_code);
@@ -83,7 +88,26 @@ const trigger = catchAsync(async (req: Request, res: Response) => {
   sendResponse(res, { statusCode: httpStatus.CREATED, success: true, message: 'Special round queued for the next round', data });
 });
 
+const globalSwitch = catchAsync(async (_req: Request, res: Response) => {
+  const data = await getSpecialGlobalSwitch();
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: 'Special round switch fetched', data });
+});
+
+const updateGlobalSwitch = catchAsync(async (req: Request, res: Response) => {
+  const data = await updateSpecialGlobalSwitch(req.body, requestAuditContext(req));
+  sendResponse(res, { statusCode: httpStatus.OK, success: true, message: data.enabled ? 'Special rounds turned on' : 'Special rounds turned off', data });
+});
+
 const SpecialRoundAdminRoutes = express.Router();
+// Central switch for all games (registered before /:game_code).
+SpecialRoundAdminRoutes.get('/global', requireAdminPermission('game.read'), globalSwitch);
+SpecialRoundAdminRoutes.put(
+  '/global',
+  requireAdminPermission('house_profit.manage'),
+  requireAdminIdempotency('special_round.global.update'),
+  validateRequest(specialGlobalUpdateSchema),
+  updateGlobalSwitch,
+);
 SpecialRoundAdminRoutes.get('/:game_code', requireAdminPermission('game.read'), validateRequest(specialParamSchema), overview);
 SpecialRoundAdminRoutes.get('/:game_code/history', requireAdminPermission('game.read'), validateRequest(specialParamSchema), history);
 SpecialRoundAdminRoutes.post('/:game_code/preview', requireAdminPermission('house_profit.manage'), validateRequest(specialPreviewSchema), preview);

@@ -53,6 +53,52 @@ const t = (game_code: SpecialRoundGameCode, key: keyof (typeof TABLES)['greedy']
 
 export const SPECIAL_ROUND_AUDIT_ENTITY = 'special_round_config';
 
+/** Central on/off switch for special rounds in every game (one row, id 'global'). */
+export const SPECIAL_ROUND_GLOBAL_ID = 'global';
+const SPECIAL_ROUND_GLOBAL_AUDIT_ENTITY = 'special_round_global';
+const GLOBAL_SWITCH_TTL_MS = 5_000;
+let global_switch_cache: { at: number; enabled: boolean } | null = null;
+
+const isMissingTable = (error: unknown): boolean =>
+  error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2021' || error.code === 'P2022');
+
+/** Whether special rounds may be drawn at all. No row (or no table yet) = on. */
+export const loadSpecialGlobalEnabled = async (fresh = false): Promise<boolean> => {
+  if (!fresh && global_switch_cache && Date.now() - global_switch_cache.at < GLOBAL_SWITCH_TTL_MS) return global_switch_cache.enabled;
+  try {
+    const row = await prisma.specialRoundGlobalSetting.findUnique({ where: { id: SPECIAL_ROUND_GLOBAL_ID } });
+    const enabled = row?.enabled ?? true;
+    global_switch_cache = { at: Date.now(), enabled };
+    return enabled;
+  } catch (error) {
+    if (isMissingTable(error)) return true;
+    throw error;
+  }
+};
+
+export const getSpecialGlobalSwitch = async () => {
+  const row = await prisma.specialRoundGlobalSetting.findUnique({ where: { id: SPECIAL_ROUND_GLOBAL_ID } });
+  return { enabled: row?.enabled ?? true, updated_at: row?.updated_at ?? null, updated_by: row?.updated_by ?? null };
+};
+
+export const updateSpecialGlobalSwitch = async (body: { enabled: boolean; reason: string }, context: AdminAuditContext) => {
+  if (!context.admin_user_id) throw new AppError(httpStatus.UNAUTHORIZED, 'Admin identity is required');
+  await prisma.$transaction(async (tx) => {
+    const previous = await tx.specialRoundGlobalSetting.findUnique({ where: { id: SPECIAL_ROUND_GLOBAL_ID } });
+    const data = { enabled: body.enabled, updated_by: context.admin_user_id };
+    await tx.specialRoundGlobalSetting.upsert({ where: { id: SPECIAL_ROUND_GLOBAL_ID }, create: { id: SPECIAL_ROUND_GLOBAL_ID, ...data }, update: data });
+    await writeAdminAudit(tx, { ...context, outcome: 'success' }, {
+      action: body.enabled ? 'special_round.global.enabled' : 'special_round.global.disabled',
+      entity_type: SPECIAL_ROUND_GLOBAL_AUDIT_ENTITY,
+      entity_id: SPECIAL_ROUND_GLOBAL_ID,
+      old_values: { enabled: previous?.enabled ?? true },
+      new_values: { enabled: body.enabled, reason: body.reason },
+    });
+  });
+  global_switch_cache = null;
+  return getSpecialGlobalSwitch();
+};
+
 // ---------------------------------------------------------------------------
 // Settings
 
@@ -181,7 +227,10 @@ export const loadActiveOptions = async (game_code: SpecialRoundGameCode, db: Db 
 const cycleCache = new Map<SpecialRoundGameCode, { at: number; value: RoundsPerDayEstimate }>();
 
 /** Clears the measured cycle (tests, or after a config with new durations is published). */
-export const clearSpecialRoundCycleCache = (): void => cycleCache.clear();
+export const clearSpecialRoundCycleCache = (): void => {
+  cycleCache.clear();
+  global_switch_cache = null;
+};
 
 /**
  * Rounds per day from the game's real cycle (median gap between recent round
@@ -245,6 +294,9 @@ export const decideSpecialRound = async (input: {
   real_player_count: number;
 }): Promise<SpecialDecision | null> => {
   const { game_code, round_id, options, real_player_count } = input;
+
+  // Central switch (admin, all games): off = every round is a normal round.
+  if (!(await loadSpecialGlobalEnabled())) return null;
 
   if (config.special_rounds.manual_trigger_enabled) {
     const trigger = await prisma.specialRoundManualTrigger.findFirst({
@@ -453,6 +505,7 @@ export const getSpecialRoundOverview = async (game_code: SpecialRoundGameCode, n
     loadFired(game_code, 'yesterday', now),
     loadSpecialPlayerLimit(game_code),
   ]);
+  const global_enabled = await loadSpecialGlobalEnabled(true);
   const today = businessDateString(now);
   const yesterday = shiftDateString(today, -1);
   const [money_today, money_yesterday, pending_triggers] = await Promise.all([
@@ -463,6 +516,8 @@ export const getSpecialRoundOverview = async (game_code: SpecialRoundGameCode, n
   const described = describeSpecialSettings(game_code, settings, options, cycle.rounds_per_day);
   return {
     game_code,
+    /** Central switch for all games; false = no special rounds anywhere. */
+    global_enabled,
     rounds_per_day: cycle.rounds_per_day,
     cycle_ms: cycle.cycle_ms,
     cycle_source: cycle.source,

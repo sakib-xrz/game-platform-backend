@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   configUpsert: vi.fn(),
   limitFindUnique: vi.fn(),
   limitUpsert: vi.fn(),
+  globalFindUnique: vi.fn(),
+  globalUpsert: vi.fn(),
   specialsToday: 0,
   triggerFindFirst: vi.fn(),
   triggerUpdateMany: vi.fn(),
@@ -38,6 +40,7 @@ vi.mock('@/lib/prisma', () => {
   const client = {
     specialRoundConfig: { findMany: mocks.configFindMany, upsert: mocks.configUpsert },
     specialRoundGameSetting: { findUnique: mocks.limitFindUnique, upsert: mocks.limitUpsert },
+    specialRoundGlobalSetting: { findUnique: mocks.globalFindUnique, upsert: mocks.globalUpsert },
     specialRoundManualTrigger: {
       findFirst: mocks.triggerFindFirst,
       updateMany: mocks.triggerUpdateMany,
@@ -63,6 +66,8 @@ import {
   validateSpecialPlayerLimit,
   validateSpecialDailyCap,
   loadSpecialPlayerLimit,
+  loadSpecialGlobalEnabled,
+  updateSpecialGlobalSwitch,
   type SpecialOption,
 } from '@/modules/special-rounds/special-round.service';
 import { PPB } from '@/modules/special-rounds/special-round.engine';
@@ -99,6 +104,7 @@ beforeEach(() => {
   mocks.config.special_rounds.manual_trigger_enabled = true;
   mocks.configFindMany.mockResolvedValue([]);
   mocks.limitFindUnique.mockResolvedValue(null);
+  mocks.globalFindUnique.mockResolvedValue(null);
   mocks.specialsToday = 0;
   mocks.triggerFindFirst.mockResolvedValue(null);
   setRoundsPerDay();
@@ -386,5 +392,36 @@ describe('admin changes are audited', () => {
     await expect(triggerSpecialRound('greedy', { special_type: 'JACKPOT', reason: 'demo' }, { ...context, actor_role: 'super_admin' as never })).rejects.toThrow('Unknown special type');
     mocks.config.special_rounds.manual_trigger_enabled = false;
     await expect(triggerSpecialRound('greedy', { special_type: 'SALAD', reason: 'demo' }, { ...context, actor_role: 'super_admin' as never })).rejects.toThrow('switched off');
+  });
+});
+
+describe('central on/off switch (all games)', () => {
+  it('no row means on; off stops every game, manual triggers included', async () => {
+    expect(await loadSpecialGlobalEnabled(true)).toBe(true);
+    mocks.globalFindUnique.mockResolvedValue({ id: 'global', enabled: false });
+    clearSpecialRoundCycleCache();
+    rollValue(0);
+    mocks.triggerFindFirst.mockResolvedValue({ id: 't1', special_type: 'SALAD' });
+    expect(await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS, real_player_count: 0 })).toBeNull();
+    expect(await decideSpecialRound({ game_code: 'greedy-classic', round_id: 'm1', options: MONK_OPTIONS, real_player_count: 0 })).toBeNull();
+    expect(mocks.roll).not.toHaveBeenCalled();
+  });
+
+  it('turning it back on lets specials draw again', async () => {
+    mocks.globalFindUnique.mockResolvedValue({ id: 'global', enabled: true });
+    rollValue(0);
+    expect((await decideSpecialRound({ game_code: 'greedy', round_id: 'r1', options: GREEDY_OPTIONS, real_player_count: 1 }))?.special_type).toBe('SALAD');
+  });
+
+  it('saving the switch upserts the one row and writes an audit entry', async () => {
+    mocks.globalFindUnique.mockResolvedValueOnce({ id: 'global', enabled: true }).mockResolvedValue({ id: 'global', enabled: false });
+    const result = await updateSpecialGlobalSwitch({ enabled: false, reason: 'month end' }, { admin_user_id: 'a1' } as never);
+    expect(mocks.globalUpsert).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'global' }, update: { enabled: false, updated_by: 'a1' } }));
+    expect(mocks.writeAdminAudit).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ action: 'special_round.global.disabled', old_values: { enabled: true }, new_values: { enabled: false, reason: 'month end' } }),
+    );
+    expect(result.enabled).toBe(false);
   });
 });

@@ -2064,6 +2064,18 @@ model SpecialRoundGameSetting {
   @@map("special_round_game_settings")
 }
 
+/// One switch for every game: when enabled is false no special round is drawn
+/// anywhere. Missing row = on.
+model SpecialRoundGlobalSetting {
+  id         String   @id @default("global")
+  enabled    Boolean  @default(true)
+  updated_by String?
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@map("special_round_global_settings")
+}
+
 /// Demo/staging-only "next round = <special>" trigger, consumed by exactly one round.
 model SpecialRoundManualTrigger {
   id                String    @id @default(cuid())
