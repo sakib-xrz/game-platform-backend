@@ -139,7 +139,15 @@ export const loadMonthFigures = async (now = new Date()): Promise<MonthFigures> 
   const fraction = businessDayFractionDone(now);
   const history = dateRangeEndingAt(shiftDateString(business_date, -1), 30);
   const rows = await prisma.$queryRaw<
-    Array<{ month_wagered: string; month_paid_out: string; today_wagered: string; today_paid_out: string; history_wagered: string; history_days: number }>
+    Array<{
+      month_wagered: string;
+      month_paid_out: string;
+      today_wagered: string;
+      today_paid_out: string;
+      history_wagered: string;
+      history_days: number;
+      month_special_profit: string;
+    }>
   >(Prisma.sql`
     SELECT
       COALESCE(SUM(total_wagered) FILTER (WHERE stat_date >= ${month_start} AND stat_date <= ${business_date}), 0)::text AS month_wagered,
@@ -147,7 +155,11 @@ export const loadMonthFigures = async (now = new Date()): Promise<MonthFigures> 
       COALESCE(SUM(total_wagered) FILTER (WHERE stat_date = ${business_date}), 0)::text AS today_wagered,
       COALESCE(SUM(total_paid_out) FILTER (WHERE stat_date = ${business_date}), 0)::text AS today_paid_out,
       COALESCE(SUM(total_wagered) FILTER (WHERE stat_date IN (${Prisma.join(history)})), 0)::text AS history_wagered,
-      (COUNT(DISTINCT stat_date) FILTER (WHERE stat_date IN (${Prisma.join(history)}) AND total_wagered > 0))::int AS history_days
+      (COUNT(DISTINCT stat_date) FILTER (WHERE stat_date IN (${Prisma.join(history)}) AND total_wagered > 0))::int AS history_days,
+      COALESCE((
+        SELECT SUM(total_wagered - total_paid_out) FROM house_special_round_daily_stats
+        WHERE stat_date >= ${month_start} AND stat_date <= ${business_date}
+      ), 0)::text AS month_special_profit
     FROM (
       SELECT stat_date, total_wagered, total_paid_out FROM daily_game_house_stats
       WHERE game_code <> ${ALL_GAMES_CODE}
@@ -171,7 +183,9 @@ export const loadMonthFigures = async (now = new Date()): Promise<MonthFigures> 
     remaining_days: remainingMonthDays(business_date, fraction),
     month_wagered,
     month_paid_out,
-    month_profit: month_wagered - month_paid_out,
+    // The monthly target is the company's real result, so special-round money
+    // counts here (specials are still left out of the wager/payout figures).
+    month_profit: month_wagered - month_paid_out + BigInt(row.month_special_profit),
     today_profit: BigInt(row.today_wagered) - BigInt(row.today_paid_out),
     today_wagered: BigInt(row.today_wagered),
     today_paid_out: BigInt(row.today_paid_out),
