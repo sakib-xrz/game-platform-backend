@@ -381,8 +381,11 @@ const getSnapshot = async (user_id: string) => {
               group.round_id === current_round.id &&
               group._sum.amount !== null &&
               group._min.accepted_at !== null &&
-              group._max.accepted_at !== null &&
-              !isBotUserIdSync(group.user_id),
+              // House bots stay in the public table view: live
+              // teen_patti.bet.placed events already carry their bets, so the
+              // snapshot's pot, player count and watermark must match them.
+              // Display only; payouts are computed by the round worker.
+              group._max.accepted_at !== null,
           )
           .sort((left, right) => {
             const recent_difference =
