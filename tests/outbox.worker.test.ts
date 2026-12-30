@@ -7,6 +7,7 @@ const { prismaMock, emit, to } = vi.hoisted(() => {
     emit,
     to,
     prismaMock: {
+      $queryRaw: vi.fn(),
       outboxEvent: {
         updateMany: vi.fn(),
         findMany: vi.fn(),
@@ -25,13 +26,20 @@ vi.mock('@/utils/logger', () => ({ logger: { error: vi.fn() } }));
 
 import { startOutboxWorker, stopOutboxWorker } from '@/workers/outbox.worker';
 
-const event = (id: string, attempt_count = 1) => ({
+const event = (id: string, attempt_count = 1, offsetMs = 0) => ({
+  created_at: new Date(Date.UTC(2026, 11, 30, 10, 0, 0) + offsetMs),
   id,
   event_type: `game.${id}`,
   socket_room: id === 'c' ? null : 'room:1',
   payload: { n: id },
   attempt_count,
 });
+
+// Stale-claim release is throttled, so find the publish call by its payload.
+const publishCall = () =>
+  prismaMock.outboxEvent.updateMany.mock.calls
+    .map(([args]) => args)
+    .find((args) => args.data.status === 'published');
 
 const flush = async () => {
   for (let i = 0; i < 20; i += 1) await Promise.resolve();
@@ -46,9 +54,8 @@ describe('outbox worker', () => {
   });
 
   it('claims a batch, emits in creation order and marks it published in one query', async () => {
-    prismaMock.outboxEvent.findMany
-      .mockResolvedValueOnce([{ id: 'a' }, { id: 'b' }, { id: 'c' }])
-      .mockResolvedValueOnce([event('a'), event('b'), event('c')]);
+    // RETURNING order is not guaranteed: the worker sorts by created_at.
+    prismaMock.$queryRaw.mockResolvedValueOnce([event('c', 1, 2), event('a', 1, 0), event('b', 1, 1)]);
 
     startOutboxWorker();
     await flush();
@@ -58,12 +65,11 @@ describe('outbox worker', () => {
     expect(emit.mock.calls[0]![1]).toEqual({ event_id: 'a', n: 'a' });
     expect(to).toHaveBeenCalledWith('room:1');
 
-    const claim = prismaMock.outboxEvent.updateMany.mock.calls[1]![0];
-    expect(claim.where.id.in).toEqual(['a', 'b', 'c']);
-    expect(claim.where.status).toBe('pending');
-    const token = claim.data.locked_by;
+    // Tagged template: strings first, then values (the claim token).
+    const [, token] = prismaMock.$queryRaw.mock.calls[0]!;
+    expect(prismaMock.$queryRaw.mock.calls[0]![0].join('?')).toContain('FOR UPDATE SKIP LOCKED');
 
-    const publish = prismaMock.outboxEvent.updateMany.mock.calls[2]![0];
+    const publish = publishCall();
     expect(publish.where).toEqual({ id: { in: ['a', 'b', 'c'] }, locked_by: token });
     expect(publish.data.status).toBe('published');
     expect(prismaMock.outboxEvent.update).not.toHaveBeenCalled();
@@ -73,9 +79,7 @@ describe('outbox worker', () => {
     emit.mockImplementation((type: string) => {
       if (type === 'game.b') throw new Error('boom');
     });
-    prismaMock.outboxEvent.findMany
-      .mockResolvedValueOnce([{ id: 'a' }, { id: 'b' }])
-      .mockResolvedValueOnce([event('a'), event('b', 3)]);
+    prismaMock.$queryRaw.mockResolvedValueOnce([event('a', 1, 0), event('b', 3, 1)]);
 
     startOutboxWorker();
     await flush();
@@ -88,7 +92,7 @@ describe('outbox worker', () => {
     const delay = retry.data.available_at.getTime() - Date.now();
     expect(delay).toBeGreaterThan(1_500);
     expect(delay).toBeLessThanOrEqual(2_000);
-    const publish = prismaMock.outboxEvent.updateMany.mock.calls[2]![0];
+    const publish = publishCall();
     expect(publish.where.id.in).toEqual(['a']);
     emit.mockReset();
   });
