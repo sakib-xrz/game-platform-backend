@@ -113,6 +113,13 @@ const refreshLeadership = (): Promise<void> => {
 
 const main = async (): Promise<void> => {
   await prisma.$connect();
+  // Dashboard aggregation only needs Postgres. Keep it running while Redis reconnects.
+  analytics_rollup_timer = setInterval(
+    () => void runAnalyticsRollupTick(),
+    ANALYTICS_ROLLUP_POLL_MS,
+  );
+  void runAnalyticsRollupTick();
+
   await connectRedis();
   // Warm bot identity cache before any settlement so isBotUserIdSync is reliable.
   await refreshBotIdentityCache();
@@ -137,11 +144,6 @@ const main = async (): Promise<void> => {
     SEAMLESS_TRANSFER_POLL_MS,
   );
   void runSeamlessTransferTick();
-  analytics_rollup_timer = setInterval(
-    () => void runAnalyticsRollupTick(),
-    ANALYTICS_ROLLUP_POLL_MS,
-  );
-  void runAnalyticsRollupTick();
 
   while (!stopping) {
     try {
