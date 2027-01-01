@@ -1,4 +1,5 @@
 import { PrismaPg } from '@prisma/adapter-pg';
+import { playerStatementNames } from './player-statements';
 import config from '@/config';
 import { PrismaClient } from '@/generated/prisma/client';
 import { logger } from '@/utils/logger';
@@ -72,6 +73,10 @@ const create_prisma_client = (): PrismaClient => {
       keepAliveInitialDelayMillis: 10_000,
     },
     {
+      // Prepared statements belong to the physical PostgreSQL connection.
+      ...(!/[?&]pgbouncer=true(?:&|$)/i.test(config.database_url)
+        ? { statementNameGenerator: playerStatementNames() }
+        : {}),
       onPoolError: (error) =>
         logger.warn('postgres_pool_error', { error: serializeUnknownError(error) }),
       onConnectionError: (error) =>

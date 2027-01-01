@@ -472,7 +472,7 @@ export async function preDebitSeamlessBet(params: {
       in_flight: bigint;
     }>
   >(Prisma.sql`
-    SELECT
+    SELECT /* player-read */
       (game_round.status::text = 'betting_open'
         AND game_round.betting_ends_at > CURRENT_TIMESTAMP
           + make_interval(secs => ${SEAMLESS_BET_CLOSE_MARGIN_MS / 1000})) AS open,

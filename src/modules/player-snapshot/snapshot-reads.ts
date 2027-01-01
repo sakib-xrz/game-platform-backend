@@ -48,7 +48,7 @@ type Header = {
 export async function readSnapshotHeader(code: GameCode, userId: string, currency: string) {
   const prefix = tables[code];
   const [row] = await prisma.$queryRaw<Header[]>(Prisma.sql`
-    SELECT g.id AS game_id, g.name AS game_name, g.status::text AS game_status,
+    SELECT /* player-read */ g.id AS game_id, g.name AS game_name, g.status::text AS game_status,
            s.status::text AS runtime_status, s.revision, s.active_config_version_id,
            r.id AS round_id, r.round_number, r.status::text AS round_status, r.config_version_id,
            r.betting_started_at, r.betting_ends_at, r.locked_at, r.drawing_started_at,
@@ -157,7 +157,7 @@ export async function readSnapshotBets(code: GameCode, roundId: string, userId: 
   // returns the caller's request ID. Other games include option multipliers.
   const extra = teen ? Prisma.sql`b.client_request_id` : Prisma.sql`o.payout_numerator, o.payout_denominator`;
   const rows = await prisma.$queryRaw<BetRow[]>(Prisma.sql`
-    SELECT b.id, b.round_id, b.amount, b.accepted_at, ${extra},
+    SELECT /* player-read */ b.id, b.round_id, b.amount, b.accepted_at, ${extra},
            o.id AS option_id, o.code, o.name, o.image_url, o.display_order, o.is_enabled,
            st.outcome::text, st.payout_amount, st.settled_at
       FROM ${Prisma.raw(prefix + '_bets')} b

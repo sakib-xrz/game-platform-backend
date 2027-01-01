@@ -603,7 +603,7 @@ const placeBetTransaction = async (
         committed_amount: string;
       }>
     >(Prisma.sql`
-      SELECT
+      SELECT /* player-read */
         game_round.id,
         game_round.game_id,
         game.code AS game_code,
