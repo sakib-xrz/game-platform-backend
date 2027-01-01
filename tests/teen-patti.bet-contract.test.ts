@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => {
       update: vi.fn(),
     },
     teenPattiBet: {
-      aggregate: vi.fn(),
       create: vi.fn(),
     },
     wallet: { findFirst: vi.fn() },
@@ -66,16 +65,18 @@ const barrier = (option_id: string, enabled_chip_amount: bigint | null) => ({
   min_bet: 10n,
   max_single_bet: 10_000n,
   max_round_bet: 50_000n,
+  committed_amount: '0',
 });
 
 const queueRawSuccess = (
   option_id: string,
   amount: bigint,
   wallet_version: number,
+  committed: bigint,
 ) => {
   mocks.ordered
     .mockResolvedValueOnce([{ id: `idempotency-${wallet_version}` }])
-    .mockResolvedValueOnce([barrier(option_id, amount)])
+    .mockResolvedValueOnce([{ ...barrier(option_id, amount), committed_amount: committed.toString() }])
     .mockResolvedValueOnce([
       {
         id: 'wallet-1',
@@ -87,7 +88,6 @@ const queueRawSuccess = (
 };
 
 const queueAggregates = (
-  exposure: bigint,
   user_total: bigint,
   bet_count: number,
   option_total: bigint,
@@ -95,7 +95,6 @@ const queueAggregates = (
   first_bet_at: Date,
   last_bet_at: Date,
 ) => {
-  mocks.tx.teenPattiBet.aggregate.mockResolvedValueOnce({ _sum: { amount: exposure } });
   mocks.totals.mockResolvedValueOnce([{
     user_total: user_total.toString(),
     option_total: option_total.toString(),
@@ -136,12 +135,12 @@ describe('Teen Patti bet transaction contract', () => {
     const third_at = new Date('2026-08-23T00:00:03.000Z');
     mocks.acceptedDates.push(first_at, second_at, third_at);
 
-    queueRawSuccess(hand_a, 100n, 1);
-    queueRawSuccess(hand_a, 100n, 2);
-    queueRawSuccess(hand_b, 500n, 3);
-    queueAggregates(0n, 100n, 1, 100n, 1, first_at, first_at);
-    queueAggregates(100n, 200n, 2, 200n, 2, first_at, second_at);
-    queueAggregates(200n, 500n, 1, 500n, 3, third_at, third_at);
+    queueRawSuccess(hand_a, 100n, 1, 0n);
+    queueRawSuccess(hand_a, 100n, 2, 100n);
+    queueRawSuccess(hand_b, 500n, 3, 200n);
+    queueAggregates(100n, 1, 100n, 1, first_at, first_at);
+    queueAggregates(200n, 2, 200n, 2, first_at, second_at);
+    queueAggregates(500n, 1, 500n, 3, third_at, third_at);
 
     const first = await TeenPattiService.placeBet('player-1', {
       round_id,
@@ -180,6 +179,24 @@ describe('Teen Patti bet transaction contract', () => {
     ).toEqual([1, 2, 3]);
   });
 
+  it('enforces the player round limit before any wallet write', async () => {
+    mocks.ordered
+      .mockResolvedValueOnce([{ id: 'idempotency-over-limit' }])
+      .mockResolvedValueOnce([{ ...barrier(hand_a, 100n), committed_amount: '49901' }]);
+    await expect(TeenPattiService.placeBet('player-1', {
+      round_id, option_id: hand_a, amount: '100', client_request_id: 'request-over-limit',
+    })).rejects.toMatchObject({ statusCode: 400, message: 'Maximum round bet limit exceeded' });
+    const query = mocks.ordered.mock.calls[1]![0];
+    expect(query.text).toContain('FROM teen_patti_bets AS prior');
+    expect(query.text).toContain('prior.round_id = game_round.id AND prior.user_id = $');
+    expect(query.values).toContain('player-1');
+    expect(query.text).toContain('FOR SHARE OF game_round');
+    expect(mocks.ordered).toHaveBeenCalledTimes(2);
+    expect(mocks.tx.teenPattiBet.create).not.toHaveBeenCalled();
+    expect(mocks.tx.walletLedger.create).not.toHaveBeenCalled();
+    expect(mocks.tx.outboxEvent.createMany).not.toHaveBeenCalled();
+  });
+
   it('rejects an arbitrary amount even when it is within min/max limits', async () => {
     mocks.ordered
       .mockResolvedValueOnce([{ id: 'idempotency-invalid-chip' }])
@@ -204,8 +221,8 @@ describe('Teen Patti bet transaction contract', () => {
     const accepted_at = new Date('2026-08-23T00:00:02.000Z');
     const first_bet_at = new Date('2026-08-23T00:00:01.000Z');
     mocks.acceptedDates.push(accepted_at);
-    queueRawSuccess(hand_a, 500n, 9);
-    queueAggregates(200n, 700n, 2, 1_700n, 9, first_bet_at, accepted_at);
+    queueRawSuccess(hand_a, 500n, 9, 200n);
+    queueAggregates(700n, 2, 1_700n, 9, first_bet_at, accepted_at);
     await TeenPattiService.placeBet('player-1', {
       round_id,
       option_id: hand_a,

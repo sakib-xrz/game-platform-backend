@@ -45,21 +45,28 @@ export const ensureWallet = async (
   user_id: string,
   tx: Prisma.TransactionClient = prisma,
 ) => {
-  const include = { currency: true } as const;
-
-  // Existing players are the overwhelmingly common path. Resolve the wallet
-  // and its active currency in one query instead of first looking the currency
-  // up and then looking the wallet up. This is especially important for every
-  // game snapshot, which is polled throughout a round.
   const existing = await tx.wallet.findFirst({
-    where: {
-      user_id,
-      currency: { code: DEFAULT_CURRENCY_CODE, is_active: true },
-    },
-    include,
+    where: activeWalletFilter(user_id),
+    include: { currency: true },
   });
-  if (existing) return existing;
+  return existing ?? initializeWallet(user_id, tx);
+};
 
+function activeWalletFilter(user_id: string) {
+  return { user_id, currency: { code: DEFAULT_CURRENCY_CODE, is_active: true } };
+}
+
+// A confirmed host debit only needs the local ID and previous balance.
+// Avoid fetching the currency relation a second time inside the round lock.
+export async function walletForDebit(user_id: string, tx: Prisma.TransactionClient) {
+  const existing = await tx.wallet.findFirst({
+    where: activeWalletFilter(user_id),
+    select: { id: true, balance: true },
+  });
+  return existing ?? initializeWallet(user_id, tx);
+}
+
+const initializeWallet = async (user_id: string, tx: Prisma.TransactionClient) => {
   // The cold path is one atomic statement. A Prisma currency lookup + create +
   // relation fetch adds three remote-database round trips to a player's first
   // snapshot, and a normal upsert can race concurrent first requests.

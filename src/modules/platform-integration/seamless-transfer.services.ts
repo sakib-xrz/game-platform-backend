@@ -320,41 +320,35 @@ export async function journalSeamlessDebit(params: {
   /** Host transaction type; bets by default, 'admin_adjustment' for admin debits. */
   type?: string;
 }): Promise<void> {
-  await prisma.seamlessWalletTransfer.createMany({
-    data: [
-      {
-        id: randomUUID(),
-        idempotency_key: params.idempotency_key,
-        direction: SeamlessTransferDirection.debit,
-        type: params.type ?? 'game_bet',
-        status: SeamlessTransferStatus.pending,
-        platform_app_id: params.platform_app_id,
-        user_id: params.user_id,
-        external_user_id: params.external_user_id,
-        amount: params.amount,
-        game_code: params.game_code,
-        round_id: params.round_id,
-        reference_id: params.bet_id,
-        // The reconciler must not look at it before the bet tx can finish.
-        next_attempt_at: new Date(Date.now() + ORPHAN_DEBIT_AGE_MS),
-      },
-    ],
-    skipDuplicates: true,
-  });
+  // Each journal transition is independently durable. A single autocommit
+  // statement avoids the extra BEGIN / COMMIT trips of Prisma's batch writes.
+  const now = new Date();
+  const nextAttempt = new Date(now.getTime() + ORPHAN_DEBIT_AGE_MS);
+  await prisma.$executeRaw(Prisma.sql`
+    INSERT INTO seamless_wallet_transfers (
+      id, idempotency_key, direction, type, status, platform_app_id, user_id,
+      external_user_id, amount, game_code, round_id, reference_id, attempt_count,
+      next_attempt_at, created_at, updated_at
+    ) VALUES (
+      ${randomUUID()}, ${params.idempotency_key}, 'debit', ${params.type ?? 'game_bet'},
+      'pending', ${params.platform_app_id}, ${params.user_id}, ${params.external_user_id},
+      ${params.amount}, ${params.game_code}, ${params.round_id}, ${params.bet_id},
+      0, ${nextAttempt}, ${now}, ${now}
+    ) ON CONFLICT DO NOTHING
+  `);
 }
 
 export async function markSeamlessDebitHostConfirmed(
   idempotency_key: string,
   result: { txId?: string; balanceAfter?: bigint },
 ): Promise<void> {
-  await prisma.seamlessWalletTransfer.updateMany({
-    where: { idempotency_key, direction: SeamlessTransferDirection.debit },
-    data: {
-      host_confirmed_at: new Date(),
-      host_tx_id: result.txId ?? null,
-      host_balance_after: result.balanceAfter ?? null,
-    },
-  });
+  const now = new Date();
+  await prisma.$executeRaw(Prisma.sql`
+    UPDATE seamless_wallet_transfers
+       SET host_confirmed_at = ${now}, host_tx_id = ${result.txId ?? null},
+           host_balance_after = ${result.balanceAfter ?? null}, updated_at = ${now}
+     WHERE idempotency_key = ${idempotency_key} AND direction = 'debit'
+  `);
 }
 
 /** Host definitively refused the debit (e.g. insufficient balance): nothing to give back. */
@@ -554,13 +548,12 @@ export async function markSeamlessDebitCompleted(idempotency_key: string): Promi
 /** Bet committed: close its debit journal row (best-effort; reconciler is the fallback). */
 export async function markSeamlessBetCommitted(bet_id: string): Promise<void> {
   try {
-    await prisma.seamlessWalletTransfer.updateMany({
-      where: {
-        idempotency_key: seamlessKeys.betDebit(bet_id),
-        status: SeamlessTransferStatus.pending,
-      },
-      data: { status: SeamlessTransferStatus.completed, completed_at: new Date() },
-    });
+    const now = new Date();
+    await prisma.$executeRaw(Prisma.sql`
+      UPDATE seamless_wallet_transfers
+         SET status = 'completed', completed_at = ${now}, updated_at = ${now}
+       WHERE idempotency_key = ${seamlessKeys.betDebit(bet_id)} AND status = 'pending'
+    `);
   } catch (error) {
     // Never fail an accepted bet over bookkeeping; the reconciler sees the
     // committed bet row and closes the journal entry itself.

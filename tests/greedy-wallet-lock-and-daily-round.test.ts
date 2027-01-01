@@ -44,22 +44,6 @@ vi.mock('@/lib/prisma', () => ({
     },
     seamlessWalletTransfer: {
       findUnique: vi.fn(async (args: any) => db.transfers.get(args.where.idempotency_key) ?? null),
-      createMany: vi.fn(async (args: any) => {
-        let count = 0;
-        for (const row of args.data) {
-          if (db.transfers.has(row.idempotency_key)) continue;
-          db.transfers.set(row.idempotency_key, {
-            idempotency_key: row.idempotency_key,
-            status: 'pending',
-            amount: BigInt(row.amount),
-            host_confirmed_at: null,
-            host_balance_after: null,
-            host_tx_id: null,
-          } satisfies Transfer);
-          count += 1;
-        }
-        return { count };
-      }),
       updateMany: vi.fn(async (args: any) => {
         const row = db.transfers.get(args.where.idempotency_key);
         if (!row) return { count: 0 };
@@ -69,6 +53,25 @@ vi.mock('@/lib/prisma', () => ({
         return { count: 1 };
       }),
     },
+    $executeRaw: vi.fn(async ({ text, values }) => {
+      if (text.includes('INSERT INTO seamless_wallet_transfers')) {
+        const [, key, , , , , amount] = values;
+        if (db.transfers.has(key)) return 0;
+        db.transfers.set(key, {
+          idempotency_key: key, status: 'pending', amount,
+          host_confirmed_at: null, host_balance_after: null, host_tx_id: null,
+        } satisfies Transfer);
+        return 1;
+      }
+      if (text.includes('SET host_confirmed_at')) {
+        const [host_confirmed_at, host_tx_id, host_balance_after, , key] = values;
+        const row = db.transfers.get(key);
+        if (!row) return 0;
+        Object.assign(row, { host_confirmed_at, host_tx_id, host_balance_after });
+        return 1;
+      }
+      throw Error('Unexpected transfer write');
+    }),
     $queryRaw: mocks.queryRaw,
   },
 }));

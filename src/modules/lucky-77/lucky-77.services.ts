@@ -7,11 +7,11 @@ import {
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
+import { readSnapshotBets, readSnapshotHeader } from '@/modules/player-snapshot/snapshot-reads';
 import { snapshotWinners } from '@/modules/round-history/snapshot-winners';
 import { shareRead } from '@/utils/share-read';
 import { historyPrefix } from '@/modules/round-history/history-prefix';
 import {
-  ensureWallet,
   WalletInitializationRequiredError,
   withWalletInitializationRetry,
 } from '@/modules/wallet/wallet.services';
@@ -204,108 +204,49 @@ const readPublicConfigs = shareRead(() =>
 );
 
 const getSnapshot = async (user_id: string) => {
+  const header = readSnapshotHeader(LUCKY_77_GAME_CODE, user_id, LUCKY_77_CURRENCY_CODE);
+  const roundId = header.then((state) => state?.runtime.current_round?.id);
   const [
-    game,
-    wallet,
-    current_bets,
+    state,
     history_candidates,
     config_candidates,
-    current_result_candidate,
+    current_bets,
     current_bettor_groups,
+    current_result_candidate,
   ] = await Promise.all([
-    prisma.game.findUnique({
-      where: { code: LUCKY_77_GAME_CODE },
-      select: {
-        id: true,
-        code: true,
-        name: true,
-        status: true,
-        lucky_77_runtime_state: {
-          select: {
-            status: true,
-            revision: true,
-            active_config_version_id: true,
-            current_round: {
-              select: {
-                id: true,
-                round_number: true,
-                config_version_id: true,
-                status: true,
-                betting_started_at: true,
-                betting_ends_at: true,
-                drawing_started_at: true,
-                result_reveal_at: true,
-              },
-            },
-          },
-        },
-      },
-    }),
-    ensureWallet(user_id),
-    prisma.lucky77Bet.findMany({
-      where: {
-        user_id,
-        round: {
-          game: { code: LUCKY_77_GAME_CODE },
-          runtime_current: { isNot: null },
-        },
-      },
-      select: {
-        id: true,
-        round_id: true,
-        amount: true,
-        accepted_at: true,
-        option: { select: publicOptionSelect },
-        settlement: {
-          select: {
-            outcome: true,
-            payout_amount: true,
-            settled_at: true,
-          },
-        },
-      },
-      orderBy: { created_at: 'asc' },
-    }),
+    header,
     readPublicHistory(),
     readPublicConfigs(),
-    prisma.lucky77RoundResult.findFirst({
-      where: {
-        round: {
-          game: { code: LUCKY_77_GAME_CODE },
-          runtime_current: { isNot: null },
-        },
-      },
+    roundId.then(async (id) => id ? readSnapshotBets(LUCKY_77_GAME_CODE, id, user_id) : []),
+    roundId.then(async (id) => {
+      if (!id) return [];
+      return prisma.lucky77Bet.groupBy({
+        by: ['round_id', 'option_version_id', 'user_id'],
+        where: { round_id: id },
+        _sum: { amount: true },
+        _count: { _all: true },
+        _min: { accepted_at: true },
+        _max: { accepted_at: true },
+      });
+    }),
+    roundId.then(async (id) => id ? prisma.lucky77RoundResult.findFirst({
+      where: { round_id: id },
       select: publicResultSelect,
-    }),
-    prisma.lucky77Bet.groupBy({
-      by: ['round_id', 'option_version_id', 'user_id'],
-      where: {
-        round: {
-          game: { code: LUCKY_77_GAME_CODE },
-          runtime_current: { isNot: null },
-        },
-      },
-      _sum: { amount: true },
-      _count: { _all: true },
-      _min: { accepted_at: true },
-      _max: { accepted_at: true },
-    }),
+    }) : null),
   ]);
 
-  if (
-    !game ||
-    !game.lucky_77_runtime_state ||
-    !game.lucky_77_runtime_state.active_config_version_id
-  ) {
+  const active_config_version_id = state?.runtime.active_config_version_id;
+  if (!state || !active_config_version_id) {
     throw new AppError(
       httpStatus.SERVICE_UNAVAILABLE,
       'Lucky 77 game is not fully initialized',
     );
   }
 
-  const current_round = game.lucky_77_runtime_state.current_round;
+  const { game, runtime, wallet } = state;
+  const current_round = runtime.current_round;
   const required_config_ids = new Set([
-    game.lucky_77_runtime_state.active_config_version_id,
+    active_config_version_id,
     ...(current_round ? [current_round.config_version_id] : []),
   ]);
   let config_versions = config_candidates;
@@ -321,7 +262,7 @@ const getSnapshot = async (user_id: string) => {
   }
   const active_config = config_versions.find(
     (config) =>
-      config.id === game.lucky_77_runtime_state!.active_config_version_id,
+      config.id === active_config_version_id,
   );
   const current_config = current_round
     ? config_versions.find(
@@ -433,8 +374,8 @@ const getSnapshot = async (user_id: string) => {
     server_time: new Date(),
     game: { code: game.code, name: game.name, status: game.status },
     runtime: {
-      status: game.lucky_77_runtime_state.status,
-      revision: game.lucky_77_runtime_state.revision,
+      status: runtime.status,
+      revision: runtime.revision,
     },
     slot_map: [...LUCKY_77_SLOT_MAP],
     active_config: public_active_config,
@@ -580,6 +521,7 @@ const placeBetTransaction = async (
         min_bet: bigint;
         max_single_bet: bigint;
         max_round_bet: bigint;
+        committed_amount: string;
       }>
     >(Prisma.sql`
       SELECT
@@ -596,7 +538,10 @@ const placeBetTransaction = async (
         betting_option.payout_denominator,
         config.min_bet,
         config.max_single_bet,
-        config.max_round_bet
+        config.max_round_bet,
+        (SELECT COALESCE(SUM(prior.amount), 0)::text
+           FROM lucky_77_bets AS prior
+          WHERE prior.round_id = game_round.id AND prior.user_id = ${user_id}) AS committed_amount
       FROM lucky_77_rounds AS game_round
       JOIN games AS game ON game.id = game_round.game_id
       JOIN lucky_77_config_versions AS config
@@ -647,11 +592,7 @@ const placeBetTransaction = async (
       );
     }
 
-    const exposure = await tx.lucky77Bet.aggregate({
-      where: { round_id: barrier.id, user_id },
-      _sum: { amount: true },
-    });
-    if ((exposure._sum.amount ?? 0n) + amount > barrier.max_round_bet) {
+    if (BigInt(barrier.committed_amount) + amount > barrier.max_round_bet) {
       throw new AppError(
         httpStatus.BAD_REQUEST,
         'Maximum round bet limit exceeded',
@@ -705,6 +646,7 @@ const placeBetTransaction = async (
     }
 
     const bet = await tx.lucky77Bet.create({
+      select: { id: true, accepted_at: true },
       data: {
         id: bet_id,
         game_id: barrier.game_id,
@@ -764,6 +706,7 @@ const placeBetTransaction = async (
     );
 
     await tx.idempotencyRecord.update({
+      select: { id: true },
       where: {
         user_id_scope_idempotency_key: {
           user_id,

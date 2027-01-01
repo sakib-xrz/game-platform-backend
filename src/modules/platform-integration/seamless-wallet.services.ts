@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import prisma from '@/lib/prisma';
 import { Prisma, WalletLedgerType } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
-import { ensureWallet } from '@/modules/wallet/wallet.services';
+import { ensureWallet, walletForDebit } from '@/modules/wallet/wallet.services';
+import { recordHostDebit } from '@/utils/player-latency';
 import { redisClient } from '@/infrastructure/redis/redis.client';
 import { logger } from '@/utils/logger';
 import {
@@ -526,6 +527,7 @@ export async function preDebitSeamlessBet(params: {
   });
 
   let debitResult: { balanceAfter?: bigint; txId?: string };
+  const hostStart = performance.now();
   try {
     debitResult = await SeamlessWalletClient.debitRemoteBet(context.platformApp, {
       externalUserId: context.externalUserId,
@@ -535,6 +537,7 @@ export async function preDebitSeamlessBet(params: {
       roundId: params.roundId,
     });
   } catch (error) {
+    recordHostDebit('failure', performance.now() - hostStart);
     // 400 / 403 refusals (insufficient balance, locked wallet/diamonds, invalid user)
     // are definitive refusals: void the journal row immediately so it never clogs in_flight.
     if (
@@ -548,6 +551,7 @@ export async function preDebitSeamlessBet(params: {
     }
     throw error;
   }
+  recordHostDebit('success', performance.now() - hostStart);
   // A successful debit proves the host wallet is unlocked.
   recordHostBalanceLockState(params.userId, false);
   recordHostDebitLockState(params.userId, false);
@@ -562,7 +566,7 @@ async function recordSeamlessDebitLocally(
   host_app_name: string,
   debit: { balanceAfter?: bigint; txId?: string },
 ) {
-  const wallet = await ensureWallet(params.userId, tx);
+  const wallet = await walletForDebit(params.userId, tx);
   const balanceBefore = wallet.balance;
   const balanceAfter =
     debit.balanceAfter !== undefined
@@ -572,11 +576,13 @@ async function recordSeamlessDebitLocally(
         : 0n;
 
   const updated = await tx.wallet.update({
+    select: { version: true },
     where: { id: wallet.id },
     data: { balance: balanceAfter, version: { increment: 1 } },
   });
 
   const ledger = await tx.walletLedger.create({
+    select: { id: true },
     data: {
       wallet_id: wallet.id,
       user_id: params.userId,

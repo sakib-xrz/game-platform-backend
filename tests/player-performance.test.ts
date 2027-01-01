@@ -3,7 +3,8 @@ import type { Request, Response } from 'express';
 import { expect, it, vi } from 'vitest';
 import { shareRead } from '@/utils/share-read';
 import { snapshotWinners } from '@/modules/round-history/snapshot-winners';
-import { collectTimings, playerTiming } from '@/middlewares/player-timing';
+import { collectTimings, recordHostDebit } from '@/utils/player-latency';
+import { playerTiming } from '@/middlewares/player-timing';
 
 vi.mock('@/infrastructure/redis/redis.client', () => ({ redisClient: {} }));
 vi.mock('@/modules/game-bot/bot-identity', () => ({ botIdentityVersion: () => 1 }));
@@ -64,4 +65,15 @@ it('partitions rejected bets by declared error codes only', () => {
     'teen-patti/bets:4xx:BET_ROUND_LIMIT',
     'teen-patti/bets:4xx',
   ]);
+});
+
+it('separates external debit latency from player request times and drops old samples', () => {
+  recordHostDebit('success', 8000);
+  for (let i = 0; i < 1024; i++) recordHostDebit('success', 114);
+  recordHostDebit('failure', 750);
+  expect(collectTimings()).toEqual({
+    'host/debit:success': { count: 1025, p50: 114, p95: 114 },
+    'host/debit:failure': { count: 1, p50: 750, p95: 750 },
+  });
+  expect(collectTimings()).toEqual({});
 });

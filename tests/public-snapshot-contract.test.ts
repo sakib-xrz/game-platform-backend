@@ -3,7 +3,7 @@ import GreedyService from '@/modules/greedy/greedy.services';
 import TeenPattiService from '@/modules/teen-patti/teen-patti.services';
 
 const mocks = vi.hoisted(() => ({
-  gameFindUnique: vi.fn(),
+  header: vi.fn(),
   greedyBetFindMany: vi.fn(),
   greedyBetGroupBy: vi.fn(),
   greedyRoundFindMany: vi.fn(),
@@ -17,16 +17,19 @@ const mocks = vi.hoisted(() => ({
   teenPattiConfigFindMany: vi.fn(),
   teenPattiResultFindFirst: vi.fn(),
   teenPattiResultFindUnique: vi.fn(),
-  teenPattiSnapshotDbTime: vi.fn(),
   prismaTransaction: vi.fn(),
   ensureWallet: vi.fn(),
 }));
 
+vi.mock('@/modules/player-snapshot/snapshot-reads', () => ({
+  readSnapshotHeader: mocks.header,
+  readSnapshotBets: (code: string, roundId: string, userId: string) =>
+    (code === 'TEEN_PATTI' ? mocks.teenPattiBetFindMany : mocks.greedyBetFindMany)(roundId, userId),
+}));
+
 vi.mock('@/lib/prisma', () => {
   const client = {
-    game: { findUnique: mocks.gameFindUnique },
     greedyBet: {
-      findMany: mocks.greedyBetFindMany,
       groupBy: mocks.greedyBetGroupBy,
     },
     greedyRound: { findMany: mocks.greedyRoundFindMany },
@@ -36,7 +39,6 @@ vi.mock('@/lib/prisma', () => {
       findUnique: mocks.greedyResultFindUnique,
     },
     teenPattiBet: {
-      findMany: mocks.teenPattiBetFindMany,
       groupBy: mocks.teenPattiBetGroupBy,
     },
     teenPattiUserPayout: { groupBy: mocks.teenPattiPayoutGroupBy },
@@ -46,7 +48,6 @@ vi.mock('@/lib/prisma', () => {
       findFirst: mocks.teenPattiResultFindFirst,
       findUnique: mocks.teenPattiResultFindUnique,
     },
-    $queryRaw: mocks.teenPattiSnapshotDbTime,
   };
   return {
     default: {
@@ -121,9 +122,6 @@ describe('public snapshot query contract', () => {
     mocks.teenPattiRoundFindMany.mockResolvedValue([]);
     mocks.teenPattiResultFindFirst.mockResolvedValue(null);
     mocks.teenPattiResultFindUnique.mockResolvedValue(null);
-    mocks.teenPattiSnapshotDbTime.mockResolvedValue([
-      { server_time: new Date('2026-08-23T00:00:00.000Z') },
-    ]);
     mocks.prismaTransaction.mockImplementation(
       async (
         callback: (tx: unknown) => Promise<unknown>,
@@ -144,12 +142,16 @@ describe('public snapshot query contract', () => {
       { id: 'greedy-round' },
       { id: 'older-greedy-round' },
     ]);
-    mocks.gameFindUnique.mockResolvedValue({
-      id: 'greedy-game',
-      code: 'GREEDY',
-      name: 'Greedy',
-      status: 'active',
-      greedy_runtime_state: {
+    mocks.header.mockResolvedValue({
+      wallet: { id: 'wallet', balance: 100n },
+      server_time: new Date('2026-08-23T00:00:00.000Z'),
+      game: {
+        id: 'greedy-game',
+        code: 'GREEDY',
+        name: 'Greedy',
+        status: 'active',
+      },
+      runtime: {
         status: 'running',
         revision: 1n,
         active_config_version_id: active_config.id,
@@ -173,10 +175,10 @@ describe('public snapshot query contract', () => {
 
     const snapshot = await GreedyService.getSnapshot('player');
 
-    const game_query = mocks.gameFindUnique.mock.calls[0]![0];
-    const runtime_select = game_query.select.greedy_runtime_state.select;
-    expect(runtime_select.active_config_version_id).toBe(true);
-    expect(runtime_select.current_round.select.config_version_id).toBe(true);
+    expect(mocks.header).toHaveBeenCalledWith('GREEDY', 'player', 'COIN');
+    expect(mocks.greedyBetFindMany).toHaveBeenCalledWith('greedy-round', 'player');
+    expect(mocks.greedyBetGroupBy.mock.calls[0]![0].where).toEqual({ round_id: 'greedy-round' });
+    expect(mocks.greedyResultFindFirst.mock.calls[0]![0].where).toEqual({ round_id: 'greedy-round' });
     expect(
       mocks.greedyConfigFindMany.mock.calls[0]![0].select.options.where,
     ).toEqual({ is_enabled: true });
@@ -305,12 +307,16 @@ describe('public snapshot query contract', () => {
       frozen_config,
     ]);
     mocks.greedyResultFindFirst.mockResolvedValue(current_result);
-    mocks.gameFindUnique.mockResolvedValue({
-      id: 'greedy-game',
-      code: 'GREEDY',
-      name: 'Greedy',
-      status: 'active',
-      greedy_runtime_state: {
+    mocks.header.mockResolvedValue({
+      wallet: { id: 'wallet', balance: 100n },
+      server_time: new Date('2026-08-23T00:00:00.000Z'),
+      game: {
+        id: 'greedy-game',
+        code: 'GREEDY',
+        name: 'Greedy',
+        status: 'active',
+      },
+      runtime: {
         status: 'running',
         revision: 1n,
         active_config_version_id: active_config.id,
@@ -346,12 +352,16 @@ describe('public snapshot query contract', () => {
       frozen_config,
     ]);
     mocks.greedyResultFindFirst.mockResolvedValue(current_result);
-    mocks.gameFindUnique.mockResolvedValue({
-      id: 'greedy-game',
-      code: 'GREEDY',
-      name: 'Greedy',
-      status: 'active',
-      greedy_runtime_state: {
+    mocks.header.mockResolvedValue({
+      wallet: { id: 'wallet', balance: 100n },
+      server_time: new Date('2026-08-23T00:00:00.000Z'),
+      game: {
+        id: 'greedy-game',
+        code: 'GREEDY',
+        name: 'Greedy',
+        status: 'active',
+      },
+      runtime: {
         status: 'running',
         revision: 1n,
         active_config_version_id: active_config.id,
@@ -478,12 +488,16 @@ describe('public snapshot query contract', () => {
       ],
       winning_option: frozen_config.options[0],
     });
-    mocks.gameFindUnique.mockResolvedValue({
-      id: 'teen-game',
-      code: 'TEEN_PATTI',
-      name: 'Teen Patti',
-      status: 'active',
-      teen_patti_runtime_state: {
+    mocks.header.mockResolvedValue({
+      wallet: { id: 'wallet', balance: 100n },
+      server_time: new Date('2026-08-23T00:00:00.000Z'),
+      game: {
+        id: 'teen-game',
+        code: 'TEEN_PATTI',
+        name: 'Teen Patti',
+        status: 'active',
+      },
+      runtime: {
         status: 'running',
         revision: 1n,
         active_config_version_id: active_config.id,
@@ -497,10 +511,10 @@ describe('public snapshot query contract', () => {
 
     const snapshot = await TeenPattiService.getSnapshot('player');
 
-    const game_query = mocks.gameFindUnique.mock.calls[0]![0];
-    const runtime_select = game_query.select.teen_patti_runtime_state.select;
-    expect(runtime_select.active_config_version_id).toBe(true);
-    expect(runtime_select.current_round.select.config_version_id).toBe(true);
+    expect(mocks.header).toHaveBeenCalledWith('TEEN_PATTI', 'player', 'COIN');
+    expect(mocks.teenPattiBetFindMany).toHaveBeenCalledWith('teen-round', 'player');
+    expect(mocks.teenPattiBetGroupBy.mock.calls[0]![0].where).toEqual({ round_id: 'teen-round' });
+    expect(mocks.teenPattiResultFindFirst.mock.calls[0]![0].where).toEqual({ round_id: 'teen-round' });
     expect(
       mocks.teenPattiConfigFindMany.mock.calls[0]![0].select.options.where,
     ).toEqual({ is_enabled: true });
@@ -570,9 +584,6 @@ describe('public snapshot query contract', () => {
     expect(snapshot.my_bets[0]?.client_request_id).toBe(
       'request-recovered-1',
     );
-    expect(
-      mocks.teenPattiBetFindMany.mock.calls[0]![0].select.client_request_id,
-    ).toBe(true);
     expect(mocks.teenPattiRoundFindMany.mock.calls[0]![0].take).toBe(21);
   });
 });
