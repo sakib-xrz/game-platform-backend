@@ -83,7 +83,9 @@ describe('outbox worker', () => {
 
     // Tagged template: strings first, then values (the claim token).
     const [, token] = prismaMock.$queryRaw.mock.calls[0]!;
-    expect(prismaMock.$queryRaw.mock.calls[0]![0].join('?')).toContain('FOR UPDATE SKIP LOCKED');
+    const claim = prismaMock.$queryRaw.mock.calls[0]![0].join('?');
+    expect(claim).toContain('FOR UPDATE SKIP LOCKED');
+    expect(claim).toMatch(/WHERE ctid IN \(\s*SELECT ctid FROM "outbox_events"/);
 
     const publish = publishCall();
     expect(publish.where).toEqual({ id: { in: ['a', 'b', 'c'] }, locked_by: token });

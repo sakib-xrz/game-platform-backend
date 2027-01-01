@@ -63,7 +63,9 @@ const processBatch = async (): Promise<void> => {
     // retry policy are unchanged.
     for (let pass = 0; pass < MAX_PASSES_PER_TICK; pass += 1) {
       // One round trip: pick the oldest due events (skipping rows another
-      // worker holds) and claim them.
+      // worker holds) and claim them. The row lock and CTID lookup must
+      // stay in the same statement. This avoids a second primary key lookup
+      // and expensive min/max estimates over removed historical event IDs.
       const claim_token = `${worker_id}:${Date.now()}:${pass}`;
       // Timestamps are stored as UTC wall time; use the database clock so the
       // driver's local time zone can never shift the comparison.
@@ -73,8 +75,8 @@ const processBatch = async (): Promise<void> => {
             "locked_at" = (NOW() AT TIME ZONE 'UTC'),
             "locked_by" = ${claim_token},
             "attempt_count" = "attempt_count" + 1
-        WHERE "id" IN (
-          SELECT "id" FROM "outbox_events"
+        WHERE ctid IN (
+          SELECT ctid FROM "outbox_events"
           WHERE "status" = 'pending'::"outbox_status" AND "available_at" <= (NOW() AT TIME ZONE 'UTC')
           ORDER BY "created_at" ASC
           LIMIT ${BATCH_SIZE}
