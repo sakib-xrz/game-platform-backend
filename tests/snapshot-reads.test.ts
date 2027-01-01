@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { readSnapshotBets, readSnapshotHeader } from '@/modules/player-snapshot/snapshot-reads';
+import { readPlayerBets, readSnapshotBets, readSnapshotHeader } from '@/modules/player-snapshot/snapshot-reads';
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), ensureWallet: vi.fn() }));
 vi.mock('@/lib/prisma', () => ({ default: { $queryRaw: mocks.query } }));
@@ -84,4 +84,29 @@ it('preserves Teen Patti request IDs and settled amounts without exposing privat
   });
   expect(bet).not.toHaveProperty('wallet_id');
   expect(bet?.option).not.toHaveProperty('payout_numerator');
+});
+
+it('gets a private page and its count in one statement even past the last page', async () => {
+  mocks.query.mockResolvedValueOnce([{ total: 7n, id: null }]);
+  const data = await readPlayerBets('LUCKY_77', player, { skip: 20, limit: 10 });
+  expect(data).toEqual({ total: 7, items: [] });
+  expect(mocks.query).toHaveBeenCalledOnce();
+  const sql = mocks.query.mock.calls[0]![0];
+  expect(sql.values).toEqual([player, player, 10, 20]);
+  expect(sql.text.match(/WHERE user_id = \$/g)).toHaveLength(2);
+  expect(sql.text.indexOf('LIMIT')).toBeLessThan(sql.text.indexOf('LEFT JOIN lucky_77_rounds'));
+});
+
+it('projects the settlement and round without the Teen Patti request ID on my-bets', async () => {
+  mocks.query.mockResolvedValueOnce([{
+    total: 1n, id: 'bet', client_request_id: 'private', option_id: 'A', round_number: 10n,
+    round_status: 'closed', outcome: 'win', payout_amount: 500n,
+  }]);
+  const { items } = await readPlayerBets('TEEN_PATTI', player, { skip: 0, limit: 10 });
+  expect(items[0]).toMatchObject({
+    round: { round_number: 10n, status: 'closed' },
+    settlement: { outcome: 'win', payout_amount: 500n },
+  });
+  expect(items[0]).not.toHaveProperty('client_request_id');
+  expect(items[0]?.option).not.toHaveProperty('payout_numerator');
 });

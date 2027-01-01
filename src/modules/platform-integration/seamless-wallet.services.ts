@@ -397,64 +397,7 @@ export async function preDebitSeamlessBet(params: {
   }
   if (!context.isSeamless || !context.platformApp || !context.externalUserId) return null;
 
-  // A retried/duplicate request is answered from its idempotency record
-  // inside the transaction; it must never take a second host debit.
-  const replay = await prisma.idempotencyRecord.findUnique({
-    where: {
-      user_id_scope_idempotency_key: {
-        user_id: params.userId,
-        scope: params.idempotencyScope,
-        idempotency_key: params.clientRequestId,
-      },
-    },
-    select: { id: true },
-  });
-  if (replay) return null;
-
   const idempotencyKey = seamlessKeys.betDebit(params.betId);
-
-  // If a prior attempt with the same deterministic betId timed out after the
-  // host already debited the coins, recover that debit instead of double-charging.
-  if (typeof prisma.seamlessWalletTransfer?.findUnique === 'function') {
-    const existingTransfer = await prisma.seamlessWalletTransfer.findUnique({
-      where: { idempotency_key: idempotencyKey },
-      select: {
-        status: true,
-        host_confirmed_at: true,
-        host_balance_after: true,
-        host_tx_id: true,
-      },
-    });
-    if (existingTransfer) {
-      // A retry of an attempt that was already closed (refused, voided by the
-      // reconciler, or refunded) must never send the same debit again: the
-      // journal row could no longer track it and wallet/ledger would diverge.
-      if (existingTransfer.status !== 'pending') {
-        throw new AppError(
-          httpStatus.CONFLICT,
-          'This bet attempt was already closed without a bet. Please place the bet again.',
-          undefined,
-          'DUPLICATE',
-        );
-      }
-      if (existingTransfer.host_confirmed_at) {
-        return {
-          idempotencyKey,
-          balanceAfter: existingTransfer.host_balance_after ?? undefined,
-          txId: existingTransfer.host_tx_id ?? undefined,
-        };
-      }
-      const lookup = await SeamlessWalletClient.checkRemoteTransaction(
-        context.platformApp,
-        idempotencyKey,
-      );
-      if (lookup.status === 'FOUND') {
-        await markSeamlessDebitHostConfirmed(idempotencyKey, {});
-        return { idempotencyKey };
-      }
-    }
-  }
-
   // Cheap, lock-free checks so bets the transaction would refuse are never
   // debited and then refunded. The transaction still re-checks everything
   // under the round lock.
@@ -462,17 +405,16 @@ export async function preDebitSeamlessBet(params: {
   if (!tables) {
     throw new Error(`Unknown bet round table: ${params.roundTable}`);
   }
-  const rows = await prisma.$queryRaw<
-    Array<{
-      open: boolean;
-      min_bet: bigint;
-      max_single_bet: bigint;
-      max_round_bet: bigint;
-      committed: bigint;
-      in_flight: bigint;
-    }>
-  >(Prisma.sql`
-    SELECT /* player-read */
+  type RoundCheck = {
+    open: boolean | null;
+    min_bet: bigint;
+    max_single_bet: bigint;
+    max_round_bet: bigint;
+    committed: bigint;
+    in_flight: bigint;
+  };
+  const checkRound = Prisma.sql`
+    SELECT
       (game_round.status::text = 'betting_open'
         AND game_round.betting_ends_at > CURRENT_TIMESTAMP
           + make_interval(secs => ${SEAMLESS_BET_CLOSE_MARGIN_MS / 1000})) AS open,
@@ -498,8 +440,61 @@ export async function preDebitSeamlessBet(params: {
     JOIN ${Prisma.raw(tables.configs)} AS config
       ON config.id = game_round.config_version_id
     WHERE game_round.id = ${params.roundId}
+  `;
+
+  // A single row survives a missing/expired round so an earlier request can
+  // still be replayed or recovered before applying the current betting gate.
+  type Preflight = RoundCheck & {
+    replay: boolean;
+    status: string | null;
+    host_confirmed_at: Date | null;
+    host_balance_after: bigint | null;
+    host_tx_id: string | null;
+  };
+  const [existingTransfer] = await prisma.$queryRaw<Preflight[]>(Prisma.sql`
+    SELECT /* player-read */ (i.id IS NOT NULL) AS replay,
+           t.status::text, t.host_confirmed_at, t.host_balance_after, t.host_tx_id, gate.*
+      FROM (SELECT 1) AS request
+      LEFT JOIN idempotency_records i
+        ON i.user_id = ${params.userId} AND i.scope = ${params.idempotencyScope}
+       AND i.idempotency_key = ${params.clientRequestId}
+      LEFT JOIN seamless_wallet_transfers t ON t.idempotency_key = ${idempotencyKey}
+      LEFT JOIN (${checkRound}) gate ON TRUE
   `);
-  const round = rows[0];
+  if (existingTransfer?.replay) return null;
+  let round: RoundCheck | undefined = existingTransfer;
+  if (existingTransfer?.status != null) {
+    // A retry of an attempt that was already closed (refused, voided by the
+    // reconciler, or refunded) must never send the same debit again: the
+    // journal row could no longer track it and wallet/ledger would diverge.
+    if (existingTransfer.status !== 'pending') {
+      throw new AppError(
+        httpStatus.CONFLICT,
+        'This bet attempt was already closed without a bet. Please place the bet again.',
+        undefined,
+        'DUPLICATE',
+      );
+    }
+    if (existingTransfer.host_confirmed_at) {
+      return {
+        idempotencyKey,
+        balanceAfter: existingTransfer.host_balance_after ?? undefined,
+        txId: existingTransfer.host_tx_id ?? undefined,
+      };
+    }
+    const lookup = await SeamlessWalletClient.checkRemoteTransaction(
+      context.platformApp,
+      idempotencyKey,
+    );
+    if (lookup.status === 'FOUND') {
+      await markSeamlessDebitHostConfirmed(idempotencyKey, {});
+      return { idempotencyKey };
+    }
+    // Host lookup may take seconds. Re-read both the deadline and exposure
+    // before any new charge, just as on the original recovery path.
+    [round] = await prisma.$queryRaw<RoundCheck[]>(checkRound);
+  }
+
   if (!round?.open) {
     throw new AppError(httpStatus.CONFLICT, 'Betting is closed for this round');
   }

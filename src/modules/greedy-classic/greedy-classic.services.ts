@@ -7,7 +7,9 @@ import {
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
-import { readSnapshotBets, readSnapshotHeader } from '@/modules/player-snapshot/snapshot-reads';
+import { readConfigs } from '@/modules/player-snapshot/config-reads';
+import { readRounds } from '@/modules/player-snapshot/round-reads';
+import { readPlayerBets, readSnapshotBets, readSnapshotHeader } from '@/modules/player-snapshot/snapshot-reads';
 import { snapshotWinners } from '@/modules/round-history/snapshot-winners';
 import { shareRead } from '@/utils/share-read';
 import { historyPrefix } from '@/modules/round-history/history-prefix';
@@ -173,59 +175,19 @@ const decorateResult = <T extends ResultWithWinningOption>(
 const readSnapshotWinners = snapshotWinners(getGreedyClassicTopWinnersByRound);
 const readHistoryWinners = snapshotWinners(getGreedyClassicTopWinnersByRound);
 
-const readPublicHistory = shareRead(() =>
-  prisma.greedyClassicRound.findMany({
-    where: {
-      game: { code: GREEDY_CLASSIC_GAME_CODE },
-      status: { in: public_result_statuses },
-      result: { isNot: null },
-    },
-    select: {
-      id: true,
-      round_number: true,
-      status: true,
-      result_reveal_at: true,
-      closed_at: true,
-      result: { select: publicResultSelect },
-    },
-    orderBy: { round_number: 'desc' },
-    take: 21,
-  }),
-);
+const readPublicHistory = shareRead(() => readRounds(GREEDY_CLASSIC_GAME_CODE, public_result_statuses));
 
-const readPublicConfigs = shareRead(() =>
-  prisma.greedyClassicConfigVersion.findMany({
-    where: {
-      OR: [
-        {
-          active_runtime_states: {
-            some: { game: { code: GREEDY_CLASSIC_GAME_CODE } },
-          },
-        },
-        {
-          rounds: {
-            some: {
-              game: { code: GREEDY_CLASSIC_GAME_CODE },
-              runtime_current: { isNot: null },
-            },
-          },
-        },
-      ],
-    },
-    select: publicConfigSelect,
-  }),
-);
+const readPublicConfigs = shareRead(() => readConfigs(GREEDY_CLASSIC_GAME_CODE));
 
 const getSnapshot = async (user_id: string) => {
   const header = readSnapshotHeader(GREEDY_CLASSIC_GAME_CODE, user_id, GREEDY_CLASSIC_CURRENCY_CODE);
   const roundId = header.then((state) => state?.runtime.current_round?.id);
   const [
     state,
-    history_candidates,
+    { items: history_candidates, current: current_result_candidate },
     config_candidates,
     current_bets,
     current_bettor_groups,
-    current_result_candidate,
   ] = await Promise.all([
     header,
     readPublicHistory(),
@@ -242,10 +204,6 @@ const getSnapshot = async (user_id: string) => {
         _max: { accepted_at: true },
       });
     }),
-    roundId.then(async (id) => id ? prisma.greedyClassicRoundResult.findFirst({
-      where: { round_id: id },
-      select: publicResultSelect,
-    }) : null),
   ]);
 
   const active_config_version_id = state?.runtime.active_config_version_id;
@@ -824,30 +782,7 @@ const placeBet = async (user_id: string, payload: PlaceBetBody) => {
 
 const getMyBets = async (user_id: string, page = 1, limit = 20) => {
   const pagination = getPagination(page, limit);
-  const [items, total] = await prisma.$transaction([
-    prisma.greedyClassicBet.findMany({
-      where: { user_id },
-      select: {
-        id: true,
-        round_id: true,
-        amount: true,
-        accepted_at: true,
-        round: { select: { round_number: true, status: true } },
-        option: { select: publicOptionSelect },
-        settlement: {
-          select: {
-            outcome: true,
-            payout_amount: true,
-            settled_at: true,
-          },
-        },
-      },
-      orderBy: { created_at: 'desc' },
-      skip: pagination.skip,
-      take: pagination.limit,
-    }),
-    prisma.greedyClassicBet.count({ where: { user_id } }),
-  ]);
+  const { items, total } = await readPlayerBets(GREEDY_CLASSIC_GAME_CODE, user_id, pagination);
   return {
     items: items.map((item) => ({
       ...item,
@@ -867,41 +802,13 @@ const getRoundHistory = async (page = 1, limit = 20) => {
   }
 
   const pagination = getPagination(page, limit);
-  const where: Prisma.GreedyClassicRoundWhereInput = {
-    game_id: game.id,
-    status: {
-      in: [
-        GreedyClassicRoundStatus.result_revealed,
-        GreedyClassicRoundStatus.settling,
-        GreedyClassicRoundStatus.settled,
-        GreedyClassicRoundStatus.closed,
-      ],
-    },
-    result: { isNot: null },
-  };
-
   const prefix = await historyPrefix(GREEDY_CLASSIC_GAME_CODE, game.id);
-  // Both public reads already use separate READ COMMITTED snapshots.
-  // Avoid opening a transaction and waiting for the page before counting.
-  const [items, recentTotal] = await Promise.all([
-    prisma.greedyClassicRound.findMany({
-      where,
-      select: {
-        id: true,
-        round_number: true,
-        status: true,
-        result_reveal_at: true,
-        closed_at: true,
-        result: { select: publicResultSelect },
-      },
-      orderBy: { round_number: 'desc' },
-      skip: pagination.skip,
-      take: pagination.limit,
-    }),
-    prisma.greedyClassicRound.count({
-      where: { ...where, round_number: { gt: prefix.through } },
-    }),
-  ]);
+  const { items, recentTotal } = await readRounds(GREEDY_CLASSIC_GAME_CODE, public_result_statuses, {
+    gameId: game.id,
+    through: prefix.through,
+    limit: pagination.limit,
+    skip: pagination.skip,
+  });
   const top_winners_by_round = await readHistoryWinners(
     items.flatMap((item) =>
       item.result ? [toLeaderboardTarget(item.result)] : [],

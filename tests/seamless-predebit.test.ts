@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   platformUserFindUnique: vi.fn(),
-  idempotencyFindUnique: vi.fn(),
   queryRaw: vi.fn(),
   executeRaw: vi.fn(),
   transferUpdateMany: vi.fn(),
@@ -11,7 +10,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/prisma', () => ({
   default: {
     platformUser: { findUnique: mocks.platformUserFindUnique },
-    idempotencyRecord: { findUnique: mocks.idempotencyFindUnique },
     seamlessWalletTransfer: { updateMany: mocks.transferUpdateMany },
     $executeRaw: mocks.executeRaw,
     $queryRaw: mocks.queryRaw,
@@ -78,7 +76,7 @@ describe('preDebitSeamlessBet', () => {
 
   it('never debits again for a replayed request', async () => {
     mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u2'));
-    mocks.idempotencyFindUnique.mockResolvedValue({ id: 'rec-1' });
+    mocks.queryRaw.mockResolvedValue([{ replay: true, open: null }]);
     const debit = vi.spyOn(SeamlessWalletClient, 'debitRemoteBet');
     expect(await preDebitSeamlessBet(input('u2'))).toBeNull();
     expect(debit).not.toHaveBeenCalled();
@@ -86,7 +84,6 @@ describe('preDebitSeamlessBet', () => {
 
   it('refuses a closed round before touching the host wallet', async () => {
     mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u3'));
-    mocks.idempotencyFindUnique.mockResolvedValue(null);
     mocks.queryRaw.mockResolvedValue([{ open: false }]);
     const debit = vi.spyOn(SeamlessWalletClient, 'debitRemoteBet');
     await expect(preDebitSeamlessBet(input('u3'))).rejects.toMatchObject({ statusCode: 409 });
@@ -96,12 +93,16 @@ describe('preDebitSeamlessBet', () => {
 
   it('journals, debits the host and marks it confirmed for an open round', async () => {
     mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u4'));
-    mocks.idempotencyFindUnique.mockResolvedValue(null);
     mocks.queryRaw.mockResolvedValue(openRound());
     const debit = vi.spyOn(SeamlessWalletClient, 'debitRemoteBet').mockResolvedValue({ balanceAfter: 1500n, txId: 'tx-9' });
 
     const result = await preDebitSeamlessBet(input('u4'));
 
+    expect(mocks.queryRaw).toHaveBeenCalledOnce();
+    const preflight = mocks.queryRaw.mock.calls[0]![0];
+    expect(preflight.text).toContain('LEFT JOIN idempotency_records');
+    expect(preflight.text).toContain('LEFT JOIN seamless_wallet_transfers');
+    expect(preflight.values.slice(0, 4)).toEqual(['u4', 'greedy.bet', 'req-1', 'game-bet:bet-1']);
     expect(mocks.executeRaw).toHaveBeenCalledTimes(2);
     const [insert, confirm] = mocks.executeRaw.mock.calls.map(([sql]) => sql);
     expect(insert.text).toContain('INSERT INTO seamless_wallet_transfers');
@@ -127,9 +128,20 @@ describe('preDebitSeamlessBet', () => {
     expect(debit).not.toHaveBeenCalled();
   });
 
+  it('rechecks the round if a host lookup took the request past closing', async () => {
+    mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('recovery'));
+    mocks.queryRaw.mockResolvedValueOnce(openRound({ status: 'pending' }))
+      .mockResolvedValueOnce([{ open: false }]);
+    vi.spyOn(SeamlessWalletClient, 'checkRemoteTransaction').mockResolvedValue({ status: 'NOT_FOUND' });
+    const debit = vi.spyOn(SeamlessWalletClient, 'debitRemoteBet');
+    await expect(preDebitSeamlessBet(input('recovery'))).rejects.toMatchObject({ statusCode: 409 });
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(2);
+    expect(debit).not.toHaveBeenCalled();
+    expect(mocks.executeRaw).not.toHaveBeenCalled();
+  });
+
   it('stops seamless bets 0.5s before betting ends', async () => {
     mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u6'));
-    mocks.idempotencyFindUnique.mockResolvedValue(null);
     mocks.queryRaw.mockResolvedValue([{ open: false }]);
     await expect(preDebitSeamlessBet(input('u6'))).rejects.toMatchObject({ statusCode: 409 });
     const sql = mocks.queryRaw.mock.calls[0]![0];
@@ -139,7 +151,6 @@ describe('preDebitSeamlessBet', () => {
 
   it('refuses a bet over the round limit (committed + in-flight) before touching the host wallet', async () => {
     mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u7'));
-    mocks.idempotencyFindUnique.mockResolvedValue(null);
     mocks.queryRaw.mockResolvedValue(openRound({ committed: 49_000n, in_flight: 600n }));
     const debit = vi.spyOn(SeamlessWalletClient, 'debitRemoteBet');
     await expect(preDebitSeamlessBet(input('u7'))).rejects.toMatchObject({
@@ -152,7 +163,6 @@ describe('preDebitSeamlessBet', () => {
 
   it('allows a bet that exactly reaches the round limit', async () => {
     mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u8'));
-    mocks.idempotencyFindUnique.mockResolvedValue(null);
     mocks.queryRaw.mockResolvedValue(openRound({ committed: 49_000n, in_flight: 500n }));
     vi.spyOn(SeamlessWalletClient, 'debitRemoteBet').mockResolvedValue({});
     await expect(preDebitSeamlessBet(input('u8'))).resolves.toMatchObject({ idempotencyKey: expect.any(String) });
@@ -160,7 +170,6 @@ describe('preDebitSeamlessBet', () => {
 
   it('refuses a bet outside min/max single bet before touching the host wallet', async () => {
     mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u9'));
-    mocks.idempotencyFindUnique.mockResolvedValue(null);
     mocks.queryRaw.mockResolvedValue(openRound({ min_bet: 1_000n }));
     const debit = vi.spyOn(SeamlessWalletClient, 'debitRemoteBet');
     await expect(preDebitSeamlessBet(input('u9'))).rejects.toMatchObject({ statusCode: 400 });
@@ -169,7 +178,6 @@ describe('preDebitSeamlessBet', () => {
 
   it('rejects unknown round tables', async () => {
     mocks.platformUserFindUnique.mockResolvedValue(seamlessUser('u5'));
-    mocks.idempotencyFindUnique.mockResolvedValue(null);
     await expect(preDebitSeamlessBet({ ...input('u5'), roundTable: 'users; drop' })).rejects.toThrow('Unknown bet round table');
   });
 });

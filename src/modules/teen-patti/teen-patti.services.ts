@@ -7,7 +7,9 @@ import {
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
-import { readSnapshotBets, readSnapshotHeader } from '@/modules/player-snapshot/snapshot-reads';
+import { readConfigs } from '@/modules/player-snapshot/config-reads';
+import { readRounds } from '@/modules/player-snapshot/round-reads';
+import { readPlayerBets, readSnapshotBets, readSnapshotHeader } from '@/modules/player-snapshot/snapshot-reads';
 import { snapshotWinners } from '@/modules/round-history/snapshot-winners';
 import { shareRead } from '@/utils/share-read';
 import { historyPrefix } from '@/modules/round-history/history-prefix';
@@ -156,59 +158,19 @@ const requestHash = (payload: PlaceBetBody): string =>
 const readSnapshotWinners = snapshotWinners(getTeenPattiTopWinnersByRound);
 const readHistoryWinners = snapshotWinners(getTeenPattiTopWinnersByRound);
 
-const readPublicHistory = shareRead(() =>
-  prisma.teenPattiRound.findMany({
-    where: {
-      game: { code: TEEN_PATTI_GAME_CODE },
-      status: { in: public_result_statuses },
-      result: { isNot: null },
-    },
-    select: {
-      id: true,
-      round_number: true,
-      status: true,
-      result_reveal_at: true,
-      closed_at: true,
-      result: { select: publicResultSelect },
-    },
-    orderBy: { round_number: 'desc' },
-    take: 21,
-  }),
-);
+const readPublicHistory = shareRead(() => readRounds(TEEN_PATTI_GAME_CODE, public_result_statuses));
 
-const readPublicConfigs = shareRead(() =>
-  prisma.teenPattiConfigVersion.findMany({
-    where: {
-      OR: [
-        {
-          active_runtime_states: {
-            some: { game: { code: TEEN_PATTI_GAME_CODE } },
-          },
-        },
-        {
-          rounds: {
-            some: {
-              game: { code: TEEN_PATTI_GAME_CODE },
-              runtime_current: { isNot: null },
-            },
-          },
-        },
-      ],
-    },
-    select: publicConfigSelect,
-  }),
-);
+const readPublicConfigs = shareRead(() => readConfigs(TEEN_PATTI_GAME_CODE));
 
 const getSnapshot = async (user_id: string) => {
   const header = readSnapshotHeader(TEEN_PATTI_GAME_CODE, user_id, TEEN_PATTI_CURRENCY_CODE);
   const roundId = header.then((state) => state?.runtime.current_round?.id);
   const [
     state,
-    history_candidates,
+    { items: history_candidates, current: current_result_candidate },
     config_candidates,
     current_bets,
     current_bettor_groups,
-    current_result_candidate,
   ] = await Promise.all([
     header,
     readPublicHistory(),
@@ -225,10 +187,6 @@ const getSnapshot = async (user_id: string) => {
         _max: { accepted_at: true },
       });
     }),
-    roundId.then(async (id) => id ? prisma.teenPattiRoundResult.findFirst({
-      where: { round_id: id },
-      select: publicResultSelect,
-    }) : null),
   ]);
 
   const active_config_version_id = state?.runtime.active_config_version_id;
@@ -278,33 +236,6 @@ const getSnapshot = async (user_id: string) => {
   const history = history_candidates
     .filter((round) => round.id !== current_round?.id)
     .slice(0, 20);
-  const history_round_ids = history.map((round) => round.id);
-  const [history_bet_groups, history_payout_groups] = history_round_ids.length
-    ? await Promise.all([
-        prisma.teenPattiBet.groupBy({
-          by: ['round_id'],
-          where: { round_id: { in: history_round_ids } },
-          _sum: { amount: true },
-        }),
-        prisma.teenPattiUserPayout.groupBy({
-          by: ['round_id'],
-          where: { round_id: { in: history_round_ids } },
-          _sum: { total_payout: true },
-        }),
-      ])
-    : [[], []];
-  const history_bet_totals = new Map(
-    history_bet_groups.map((group) => [
-      group.round_id,
-      group._sum.amount ?? 0n,
-    ]),
-  );
-  const history_payout_totals = new Map(
-    history_payout_groups.map((group) => [
-      group.round_id,
-      group._sum.total_payout ?? 0n,
-    ]),
-  );
 
   const result_is_public = current_round
     ? public_result_statuses.includes(current_round.status)
@@ -450,12 +381,6 @@ const getSnapshot = async (user_id: string) => {
     my_bets,
     recent_history: history.map((round) => ({
       ...round,
-      total_bet_amount: (
-        history_bet_totals.get(round.id) ?? 0n
-      ).toString(),
-      total_payout_amount: (
-        history_payout_totals.get(round.id) ?? 0n
-      ).toString(),
       result: decoratePublicResult(
         round.result,
         top_winners_by_round.get(round.id) ?? [],
@@ -854,30 +779,7 @@ const placeBet = async (user_id: string, payload: PlaceBetBody) => {
 
 const getMyBets = async (user_id: string, page = 1, limit = 20) => {
   const pagination = getPagination(page, limit);
-  const [items, total] = await prisma.$transaction([
-    prisma.teenPattiBet.findMany({
-      where: { user_id },
-      select: {
-        id: true,
-        round_id: true,
-        amount: true,
-        accepted_at: true,
-        round: { select: { round_number: true, status: true } },
-        option: { select: publicOptionSelect },
-        settlement: {
-          select: {
-            outcome: true,
-            payout_amount: true,
-            settled_at: true,
-          },
-        },
-      },
-      orderBy: { created_at: 'desc' },
-      skip: pagination.skip,
-      take: pagination.limit,
-    }),
-    prisma.teenPattiBet.count({ where: { user_id } }),
-  ]);
+  const { items, total } = await readPlayerBets(TEEN_PATTI_GAME_CODE, user_id, pagination);
   return { items, total, ...pagination };
 };
 
@@ -890,34 +792,13 @@ const getRoundHistory = async (page = 1, limit = 20) => {
   }
 
   const pagination = getPagination(page, limit);
-  const where: Prisma.TeenPattiRoundWhereInput = {
-    game_id: game.id,
-    status: { in: public_result_statuses },
-    result: { isNot: null },
-  };
-
   const prefix = await historyPrefix(TEEN_PATTI_GAME_CODE, game.id);
-  // Both public reads already use separate READ COMMITTED snapshots.
-  // Avoid opening a transaction and waiting for the page before counting.
-  const [items, recentTotal] = await Promise.all([
-    prisma.teenPattiRound.findMany({
-      where,
-      select: {
-        id: true,
-        round_number: true,
-        status: true,
-        result_reveal_at: true,
-        closed_at: true,
-        result: { select: publicResultSelect },
-      },
-      orderBy: { round_number: 'desc' },
-      skip: pagination.skip,
-      take: pagination.limit,
-    }),
-    prisma.teenPattiRound.count({
-      where: { ...where, round_number: { gt: prefix.through } },
-    }),
-  ]);
+  const { items, recentTotal } = await readRounds(TEEN_PATTI_GAME_CODE, public_result_statuses, {
+    gameId: game.id,
+    through: prefix.through,
+    limit: pagination.limit,
+    skip: pagination.skip,
+  });
   const top_winners_by_round = await readHistoryWinners(
     items.flatMap((item) =>
       item.result ? [toLeaderboardTarget(item.result)] : [],

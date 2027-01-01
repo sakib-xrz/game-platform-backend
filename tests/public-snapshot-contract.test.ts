@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => ({
   greedyResultFindUnique: vi.fn(),
   teenPattiBetFindMany: vi.fn(),
   teenPattiBetGroupBy: vi.fn(),
-  teenPattiPayoutGroupBy: vi.fn(),
   teenPattiRoundFindMany: vi.fn(),
   teenPattiConfigFindMany: vi.fn(),
   teenPattiResultFindFirst: vi.fn(),
@@ -27,25 +26,35 @@ vi.mock('@/modules/player-snapshot/snapshot-reads', () => ({
     (code === 'TEEN_PATTI' ? mocks.teenPattiBetFindMany : mocks.greedyBetFindMany)(roundId, userId),
 }));
 
+vi.mock('@/modules/player-snapshot/config-reads', () => ({
+  readConfigs: (code: string) =>
+    (code === 'TEEN_PATTI' ? mocks.teenPattiConfigFindMany : mocks.greedyConfigFindMany)(code),
+}));
+
+vi.mock('@/modules/player-snapshot/round-reads', () => ({
+  readRounds: async (code: string, statuses: string[]) => {
+    const teen = code === 'TEEN_PATTI';
+    return {
+      items: await (teen ? mocks.teenPattiRoundFindMany : mocks.greedyRoundFindMany)(code, statuses),
+      current: await (teen ? mocks.teenPattiResultFindFirst : mocks.greedyResultFindFirst)(),
+    };
+  },
+}));
+
 vi.mock('@/lib/prisma', () => {
   const client = {
     greedyBet: {
       groupBy: mocks.greedyBetGroupBy,
     },
-    greedyRound: { findMany: mocks.greedyRoundFindMany },
     greedyConfigVersion: { findMany: mocks.greedyConfigFindMany },
     greedyRoundResult: {
-      findFirst: mocks.greedyResultFindFirst,
       findUnique: mocks.greedyResultFindUnique,
     },
     teenPattiBet: {
       groupBy: mocks.teenPattiBetGroupBy,
     },
-    teenPattiUserPayout: { groupBy: mocks.teenPattiPayoutGroupBy },
-    teenPattiRound: { findMany: mocks.teenPattiRoundFindMany },
     teenPattiConfigVersion: { findMany: mocks.teenPattiConfigFindMany },
     teenPattiRoundResult: {
-      findFirst: mocks.teenPattiResultFindFirst,
       findUnique: mocks.teenPattiResultFindUnique,
     },
   };
@@ -118,7 +127,6 @@ describe('public snapshot query contract', () => {
     mocks.greedyResultFindUnique.mockResolvedValue(null);
     mocks.teenPattiBetFindMany.mockResolvedValue([]);
     mocks.teenPattiBetGroupBy.mockResolvedValue([]);
-    mocks.teenPattiPayoutGroupBy.mockResolvedValue([]);
     mocks.teenPattiRoundFindMany.mockResolvedValue([]);
     mocks.teenPattiResultFindFirst.mockResolvedValue(null);
     mocks.teenPattiResultFindUnique.mockResolvedValue(null);
@@ -178,10 +186,10 @@ describe('public snapshot query contract', () => {
     expect(mocks.header).toHaveBeenCalledWith('GREEDY', 'player', 'COIN');
     expect(mocks.greedyBetFindMany).toHaveBeenCalledWith('greedy-round', 'player');
     expect(mocks.greedyBetGroupBy.mock.calls[0]![0].where).toEqual({ round_id: 'greedy-round' });
-    expect(mocks.greedyResultFindFirst.mock.calls[0]![0].where).toEqual({ round_id: 'greedy-round' });
-    expect(
-      mocks.greedyConfigFindMany.mock.calls[0]![0].select.options.where,
-    ).toEqual({ is_enabled: true });
+    expect(mocks.greedyRoundFindMany).toHaveBeenCalledWith('GREEDY', [
+      'result_revealed', 'settling', 'settled', 'closed',
+    ]);
+    expect(mocks.greedyConfigFindMany).toHaveBeenCalledWith('GREEDY');
     expect(snapshot.active_config.id).toBe(active_config.id);
     expect(snapshot.round?.config_version_id).toBe(frozen_config.id);
     expect(snapshot.active_config.options[0]?.payout_multiplier).toBe('8x');
@@ -202,7 +210,6 @@ describe('public snapshot query contract', () => {
     expect(snapshot.recent_history.map((item) => item.id)).toEqual([
       'older-greedy-round',
     ]);
-    expect(mocks.greedyRoundFindMany.mock.calls[0]![0].take).toBe(21);
     expect(snapshot.round?.result).toBeNull();
     expect(snapshot.round?.winning_option_index).toBeNull();
   });
@@ -412,8 +419,8 @@ describe('public snapshot query contract', () => {
     ]);
     mocks.teenPattiRoundFindMany.mockResolvedValue([
       { id: 'teen-round' },
-      { id: 'older-teen-round' },
-      { id: 'empty-teen-round' },
+      { id: 'older-teen-round', total_bet_amount: '4200', total_payout_amount: '3800' },
+      { id: 'empty-teen-round', total_bet_amount: '0', total_payout_amount: '0' },
     ]);
     mocks.teenPattiBetGroupBy
       .mockResolvedValueOnce([
@@ -435,13 +442,7 @@ describe('public snapshot query contract', () => {
           _min: { accepted_at: new Date(2_000) },
           _max: { accepted_at: new Date(2_000) },
         },
-      ])
-      .mockResolvedValueOnce([
-        { round_id: 'older-teen-round', _sum: { amount: 4_200n } },
       ]);
-    mocks.teenPattiPayoutGroupBy.mockResolvedValue([
-      { round_id: 'older-teen-round', _sum: { total_payout: 3_800n } },
-    ]);
     mocks.teenPattiBetFindMany.mockResolvedValue([
       {
         id: 'my-bet-1',
@@ -514,10 +515,10 @@ describe('public snapshot query contract', () => {
     expect(mocks.header).toHaveBeenCalledWith('TEEN_PATTI', 'player', 'COIN');
     expect(mocks.teenPattiBetFindMany).toHaveBeenCalledWith('teen-round', 'player');
     expect(mocks.teenPattiBetGroupBy.mock.calls[0]![0].where).toEqual({ round_id: 'teen-round' });
-    expect(mocks.teenPattiResultFindFirst.mock.calls[0]![0].where).toEqual({ round_id: 'teen-round' });
-    expect(
-      mocks.teenPattiConfigFindMany.mock.calls[0]![0].select.options.where,
-    ).toEqual({ is_enabled: true });
+    expect(mocks.teenPattiRoundFindMany).toHaveBeenCalledWith('TEEN_PATTI', [
+      'result_revealed', 'settling', 'settled', 'closed',
+    ]);
+    expect(mocks.teenPattiConfigFindMany).toHaveBeenCalledWith('TEEN_PATTI');
     expect(snapshot.active_config.id).toBe(active_config.id);
     expect(snapshot.round?.config_version_id).toBe(frozen_config.id);
     expect(snapshot.round?.result_duration_ms).toBe(5_000);
@@ -584,6 +585,5 @@ describe('public snapshot query contract', () => {
     expect(snapshot.my_bets[0]?.client_request_id).toBe(
       'request-recovered-1',
     );
-    expect(mocks.teenPattiRoundFindMany.mock.calls[0]![0].take).toBe(21);
   });
 });

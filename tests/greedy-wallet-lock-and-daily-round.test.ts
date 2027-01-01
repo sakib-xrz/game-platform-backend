@@ -36,14 +36,7 @@ vi.mock('@/infrastructure/redis/redis.client', () => ({
 vi.mock('@/lib/prisma', () => ({
   default: {
     platformUser: { findUnique: mocks.platformUserFindUnique },
-    idempotencyRecord: {
-      findUnique: vi.fn(async (args: any) => {
-        const k = args.where.user_id_scope_idempotency_key;
-        return db.idempotency.get(`${k.user_id}|${k.scope}|${k.idempotency_key}`) ?? null;
-      }),
-    },
     seamlessWalletTransfer: {
-      findUnique: vi.fn(async (args: any) => db.transfers.get(args.where.idempotency_key) ?? null),
       updateMany: vi.fn(async (args: any) => {
         const row = db.transfers.get(args.where.idempotency_key);
         if (!row) return { count: 0 };
@@ -172,7 +165,15 @@ beforeEach(() => {
   db.idempotency.clear();
   mocks.platformUserFindUnique.mockReset();
   mocks.queryRaw.mockReset();
-  mocks.queryRaw.mockResolvedValue(openRound);
+  mocks.queryRaw.mockImplementation(async (sql) => {
+    if (!sql.text.includes('AS replay')) return openRound;
+    const [userId, scope, key, debitKey] = sql.values;
+    return [{
+      ...openRound[0],
+      replay: db.idempotency.has(`${userId}|${scope}|${key}`),
+      ...db.transfers.get(debitKey),
+    }];
+  });
   invalidateAllUserWalletCache();
 });
 

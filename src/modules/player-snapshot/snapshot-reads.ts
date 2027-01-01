@@ -4,13 +4,13 @@ import { ensureWallet } from '@/modules/wallet/wallet.services';
 
 // Identifiers come exclusively from the four server-side game constants.
 // Every player value is bound and the result of these reads is never cached.
-const tables = {
+export const tables = {
   GREEDY: 'greedy',
   GREEDY_CLASSIC: 'greedy_classic',
   LUCKY_77: 'lucky_77',
   TEEN_PATTI: 'teen_patti',
 } as const;
-type GameCode = keyof typeof tables;
+export type GameCode = keyof typeof tables;
 
 type Header = {
   game_id: string;
@@ -169,15 +169,60 @@ export async function readSnapshotBets(code: GameCode, roundId: string, userId: 
   if (teen) {
     return rows.map((b) => ({ ...mapBet(b), client_request_id: b.client_request_id }));
   }
-  return rows.map((b) => {
-    const bet = mapBet(b);
-    return {
-      ...bet,
-      option: {
-        ...bet.option,
-        payout_numerator: b.payout_numerator,
-        payout_denominator: b.payout_denominator,
-      },
-    };
-  });
+  return rows.map(mapMultiplierBet);
+}
+
+function mapMultiplierBet(b: BetRow) {
+  const bet = mapBet(b);
+  return {
+    ...bet,
+    option: {
+      ...bet.option,
+      payout_numerator: b.payout_numerator,
+      payout_denominator: b.payout_denominator,
+    },
+  };
+}
+
+type Page = { skip: number; limit: number };
+type BetHistoryItem = SnapshotBet & { round: { round_number: bigint; status: GreedyRoundStatus } };
+type BetPage<T> = { total: number; items: T[] };
+
+export function readPlayerBets(
+  code: 'TEEN_PATTI', userId: string, page: Page,
+): Promise<BetPage<BetHistoryItem>>;
+export function readPlayerBets(
+  code: Exclude<GameCode, 'TEEN_PATTI'>, userId: string, page: Page,
+): Promise<BetPage<BetHistoryItem & { option: Multiplier }>>;
+export async function readPlayerBets(code: GameCode, userId: string, page: Page) {
+  const prefix = tables[code];
+  const bets = Prisma.raw(prefix + '_bets');
+  const teen = code === 'TEEN_PATTI';
+  const multipliers = teen ? Prisma.empty : Prisma.sql`o.payout_numerator, o.payout_denominator,`;
+  // Keep the index-backed count separate from the limited scan, inside the
+  // same statement. An empty page still returns one row carrying the total.
+  type Row = BetRow & { total: bigint; round_number: bigint; round_status: GreedyRoundStatus };
+  const rows = await prisma.$queryRaw<Row[]>(Prisma.sql`
+    SELECT /* player-read */ c.total, b.id, b.round_id, b.amount, b.accepted_at,
+           r.round_number, r.status::text AS round_status, ${multipliers}
+           o.id AS option_id, o.code, o.name, o.image_url, o.display_order, o.is_enabled,
+           st.outcome::text, st.payout_amount, st.settled_at
+      FROM (SELECT count(*) AS total FROM ${bets} WHERE user_id = ${userId}) c
+      LEFT JOIN (
+        SELECT id, round_id, amount, accepted_at, created_at, option_version_id
+          FROM ${bets}
+         WHERE user_id = ${userId}
+         ORDER BY created_at DESC
+         LIMIT ${page.limit} OFFSET ${page.skip}
+      ) b ON TRUE
+      LEFT JOIN ${Prisma.raw(prefix + '_rounds')} r ON r.id = b.round_id
+      LEFT JOIN ${Prisma.raw(prefix + '_option_versions')} o ON o.id = b.option_version_id
+      LEFT JOIN ${Prisma.raw(prefix + '_bet_settlements')} st ON st.bet_id = b.id
+     ORDER BY b.created_at DESC
+  `);
+  const items = rows.filter((b) => b.id !== null).map((b) => ({
+    ...(teen ? mapBet(b) : mapMultiplierBet(b)),
+    round: { round_number: b.round_number, status: b.round_status },
+  }));
+  return { total: Number(rows[0]?.total ?? 0n), items };
 }

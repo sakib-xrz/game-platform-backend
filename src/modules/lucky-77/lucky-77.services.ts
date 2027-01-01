@@ -7,7 +7,9 @@ import {
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
-import { readSnapshotBets, readSnapshotHeader } from '@/modules/player-snapshot/snapshot-reads';
+import { readConfigs } from '@/modules/player-snapshot/config-reads';
+import { readRounds } from '@/modules/player-snapshot/round-reads';
+import { readPlayerBets, readSnapshotBets, readSnapshotHeader } from '@/modules/player-snapshot/snapshot-reads';
 import { snapshotWinners } from '@/modules/round-history/snapshot-winners';
 import { shareRead } from '@/utils/share-read';
 import { historyPrefix } from '@/modules/round-history/history-prefix';
@@ -160,59 +162,19 @@ const decorateResult = <T extends ResultWithWinningOption>(
 const readSnapshotWinners = snapshotWinners(getLucky77TopWinnersByRound);
 const readHistoryWinners = snapshotWinners(getLucky77TopWinnersByRound);
 
-const readPublicHistory = shareRead(() =>
-  prisma.lucky77Round.findMany({
-    where: {
-      game: { code: LUCKY_77_GAME_CODE },
-      status: { in: public_result_statuses },
-      result: { isNot: null },
-    },
-    select: {
-      id: true,
-      round_number: true,
-      status: true,
-      result_reveal_at: true,
-      closed_at: true,
-      result: { select: publicResultSelect },
-    },
-    orderBy: { round_number: 'desc' },
-    take: 21,
-  }),
-);
+const readPublicHistory = shareRead(() => readRounds(LUCKY_77_GAME_CODE, public_result_statuses));
 
-const readPublicConfigs = shareRead(() =>
-  prisma.lucky77ConfigVersion.findMany({
-    where: {
-      OR: [
-        {
-          active_runtime_states: {
-            some: { game: { code: LUCKY_77_GAME_CODE } },
-          },
-        },
-        {
-          rounds: {
-            some: {
-              game: { code: LUCKY_77_GAME_CODE },
-              runtime_current: { isNot: null },
-            },
-          },
-        },
-      ],
-    },
-    select: publicConfigSelect,
-  }),
-);
+const readPublicConfigs = shareRead(() => readConfigs(LUCKY_77_GAME_CODE));
 
 const getSnapshot = async (user_id: string) => {
   const header = readSnapshotHeader(LUCKY_77_GAME_CODE, user_id, LUCKY_77_CURRENCY_CODE);
   const roundId = header.then((state) => state?.runtime.current_round?.id);
   const [
     state,
-    history_candidates,
+    { items: history_candidates, current: current_result_candidate },
     config_candidates,
     current_bets,
     current_bettor_groups,
-    current_result_candidate,
   ] = await Promise.all([
     header,
     readPublicHistory(),
@@ -229,10 +191,6 @@ const getSnapshot = async (user_id: string) => {
         _max: { accepted_at: true },
       });
     }),
-    roundId.then(async (id) => id ? prisma.lucky77RoundResult.findFirst({
-      where: { round_id: id },
-      select: publicResultSelect,
-    }) : null),
   ]);
 
   const active_config_version_id = state?.runtime.active_config_version_id;
@@ -522,6 +480,7 @@ const placeBetTransaction = async (
         max_single_bet: bigint;
         max_round_bet: bigint;
         committed_amount: string;
+        conflicting_bet: boolean;
       }>
     >(Prisma.sql`
       SELECT /* player-read */
@@ -539,9 +498,7 @@ const placeBetTransaction = async (
         config.min_bet,
         config.max_single_bet,
         config.max_round_bet,
-        (SELECT COALESCE(SUM(prior.amount), 0)::text
-           FROM lucky_77_bets AS prior
-          WHERE prior.round_id = game_round.id AND prior.user_id = ${user_id}) AS committed_amount
+        exposure.committed_amount, exposure.conflicting_bet
       FROM lucky_77_rounds AS game_round
       JOIN games AS game ON game.id = game_round.game_id
       JOIN lucky_77_config_versions AS config
@@ -552,6 +509,12 @@ const placeBetTransaction = async (
         ON betting_option.id = ${payload.option_id}
         AND betting_option.config_version_id = game_round.config_version_id
         AND betting_option.is_enabled = TRUE
+      CROSS JOIN LATERAL (
+        SELECT COALESCE(SUM(prior.amount), 0)::text AS committed_amount,
+               COALESCE(BOOL_OR(prior.option_version_id <> betting_option.id), FALSE) AS conflicting_bet
+          FROM lucky_77_bets AS prior
+         WHERE prior.round_id = game_round.id AND prior.user_id = ${user_id}
+      ) exposure
       WHERE game_round.id = ${payload.round_id}
       FOR SHARE OF game_round
     `);
@@ -601,15 +564,7 @@ const placeBetTransaction = async (
 
     // One selection per round: a user may stack more chips on the option they
     // already backed, but may not spread bets across multiple options.
-    const conflicting_bet = await tx.lucky77Bet.findFirst({
-      where: {
-        round_id: barrier.id,
-        user_id,
-        option_version_id: { not: barrier.option_id },
-      },
-      select: { id: true },
-    });
-    if (conflicting_bet) {
+    if (barrier.conflicting_bet) {
       throw new AppError(
         httpStatus.CONFLICT,
         'You can back only one option per round',
@@ -823,30 +778,7 @@ const placeBet = async (user_id: string, payload: PlaceBetBody) => {
 
 const getMyBets = async (user_id: string, page = 1, limit = 20) => {
   const pagination = getPagination(page, limit);
-  const [items, total] = await prisma.$transaction([
-    prisma.lucky77Bet.findMany({
-      where: { user_id },
-      select: {
-        id: true,
-        round_id: true,
-        amount: true,
-        accepted_at: true,
-        round: { select: { round_number: true, status: true } },
-        option: { select: publicOptionSelect },
-        settlement: {
-          select: {
-            outcome: true,
-            payout_amount: true,
-            settled_at: true,
-          },
-        },
-      },
-      orderBy: { created_at: 'desc' },
-      skip: pagination.skip,
-      take: pagination.limit,
-    }),
-    prisma.lucky77Bet.count({ where: { user_id } }),
-  ]);
+  const { items, total } = await readPlayerBets(LUCKY_77_GAME_CODE, user_id, pagination);
   return {
     items: items.map((item) => ({
       ...item,
@@ -866,41 +798,13 @@ const getRoundHistory = async (page = 1, limit = 20) => {
   }
 
   const pagination = getPagination(page, limit);
-  const where: Prisma.Lucky77RoundWhereInput = {
-    game_id: game.id,
-    status: {
-      in: [
-        Lucky77RoundStatus.result_revealed,
-        Lucky77RoundStatus.settling,
-        Lucky77RoundStatus.settled,
-        Lucky77RoundStatus.closed,
-      ],
-    },
-    result: { isNot: null },
-  };
-
   const prefix = await historyPrefix(LUCKY_77_GAME_CODE, game.id);
-  // Both public reads already use separate READ COMMITTED snapshots.
-  // Avoid opening a transaction and waiting for the page before counting.
-  const [items, recentTotal] = await Promise.all([
-    prisma.lucky77Round.findMany({
-      where,
-      select: {
-        id: true,
-        round_number: true,
-        status: true,
-        result_reveal_at: true,
-        closed_at: true,
-        result: { select: publicResultSelect },
-      },
-      orderBy: { round_number: 'desc' },
-      skip: pagination.skip,
-      take: pagination.limit,
-    }),
-    prisma.lucky77Round.count({
-      where: { ...where, round_number: { gt: prefix.through } },
-    }),
-  ]);
+  const { items, recentTotal } = await readRounds(LUCKY_77_GAME_CODE, public_result_statuses, {
+    gameId: game.id,
+    through: prefix.through,
+    limit: pagination.limit,
+    skip: pagination.skip,
+  });
   const top_winners_by_round = await readHistoryWinners(
     items.flatMap((item) =>
       item.result ? [toLeaderboardTarget(item.result)] : [],
