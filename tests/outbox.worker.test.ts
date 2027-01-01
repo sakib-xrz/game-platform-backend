@@ -24,7 +24,7 @@ vi.mock('@/infrastructure/socket/socket', () => ({
 vi.mock('@/config', () => ({ default: { outbox_poll_ms: 60_000 } }));
 vi.mock('@/utils/logger', () => ({ logger: { error: vi.fn() } }));
 
-import { startOutboxWorker, stopOutboxWorker } from '@/workers/outbox.worker';
+import { startOutboxWorker, stopOutboxWorker, wakeOutbox } from '@/workers/outbox.worker';
 
 const event = (id: string, attempt_count = 1, offsetMs = 0) => ({
   created_at: new Date(Date.UTC(2026, 11, 30, 10, 0, 0) + offsetMs),
@@ -51,6 +51,22 @@ describe('outbox worker', () => {
     vi.clearAllMocks();
     prismaMock.outboxEvent.updateMany.mockResolvedValue({ count: 3 });
     prismaMock.outboxEvent.update.mockResolvedValue({});
+  });
+
+  it('coalesces committed bet notifications before the next poll', async () => {
+    prismaMock.$queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([event('fast')]);
+    startOutboxWorker();
+    try {
+      await flush();
+      wakeOutbox();
+      wakeOutbox();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await flush();
+      expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(2);
+      expect(emit).toHaveBeenCalledWith('game.fast', { event_id: 'fast', n: 'fast' });
+    } finally {
+      stopOutboxWorker();
+    }
   });
 
   it('claims a batch, emits in creation order and marks it published in one query', async () => {

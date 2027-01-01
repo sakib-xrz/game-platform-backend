@@ -58,18 +58,24 @@ export const getTeenPattiTopWinnersByRound = async (
 
   if (!unique_targets.length) return winners_by_round;
 
-  const aggregates = await prisma.teenPattiBet.groupBy({
-    by: ['round_id', 'user_id'],
-    where: {
-      OR: unique_targets.map((target) => ({
-        round_id: target.round_id,
-        option_version_id: target.winning_option_id,
-      })),
-    },
-    _sum: { amount: true },
-    _count: { _all: true },
-    _min: { accepted_at: true },
-  });
+  const [aggregates, rounds] = await Promise.all([
+    prisma.teenPattiBet.groupBy({
+      by: ['round_id', 'user_id'],
+      where: {
+        OR: unique_targets.map((target) => ({
+          round_id: target.round_id,
+          option_version_id: target.winning_option_id,
+        })),
+      },
+      _sum: { amount: true },
+      _count: { _all: true },
+      _min: { accepted_at: true },
+    }),
+    prisma.teenPattiRound.findMany({
+      where: { id: { in: unique_targets.map((target) => target.round_id) } },
+      select: { id: true, config_version: { select: { winner_payout_bps: true } } },
+    }),
+  ]);
 
   const aggregates_by_round = new Map<
     string,
@@ -93,10 +99,6 @@ export const getTeenPattiTopWinnersByRound = async (
     aggregates_by_round.set(aggregate.round_id, round_aggregates);
   }
 
-  const rounds = await prisma.teenPattiRound.findMany({
-    where: { id: { in: unique_targets.map((target) => target.round_id) } },
-    select: { id: true, config_version: { select: { winner_payout_bps: true } } },
-  });
   const payout_bps_by_round = new Map(
     rounds.map((round) => [round.id, round.config_version.winner_payout_bps]),
   );

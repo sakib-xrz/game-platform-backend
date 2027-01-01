@@ -10,6 +10,10 @@ type ApiResponse<T> = {
 };
 
 const sendResponse = <T>(res: Response, data: ApiResponse<T>): void => {
+  if (typeof res.locals?.playerStarted === 'number') {
+    const elapsed = performance.now() - res.locals.playerStarted;
+    res.setHeader('Server-Timing', 'app;dur=' + elapsed.toFixed(2));
+  }
   res.status(data.statusCode).json(
     toJsonSafe({
       statusCode: data.statusCode,

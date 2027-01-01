@@ -7,6 +7,8 @@ import {
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
+import { snapshotWinners } from '@/modules/round-history/snapshot-winners';
+import { shareRead } from '@/utils/share-read';
 import { historyPrefix } from '@/modules/round-history/history-prefix';
 import {
   ensureWallet,
@@ -151,6 +153,51 @@ const requestHash = (payload: PlaceBetBody): string =>
     ].join('|'),
   );
 
+const readSnapshotWinners = snapshotWinners(getTeenPattiTopWinnersByRound);
+
+const readPublicHistory = shareRead(() =>
+  prisma.teenPattiRound.findMany({
+    where: {
+      game: { code: TEEN_PATTI_GAME_CODE },
+      status: { in: public_result_statuses },
+      result: { isNot: null },
+    },
+    select: {
+      id: true,
+      round_number: true,
+      status: true,
+      result_reveal_at: true,
+      closed_at: true,
+      result: { select: publicResultSelect },
+    },
+    orderBy: { round_number: 'desc' },
+    take: 21,
+  }),
+);
+
+const readPublicConfigs = shareRead(() =>
+  prisma.teenPattiConfigVersion.findMany({
+    where: {
+      OR: [
+        {
+          active_runtime_states: {
+            some: { game: { code: TEEN_PATTI_GAME_CODE } },
+          },
+        },
+        {
+          rounds: {
+            some: {
+              game: { code: TEEN_PATTI_GAME_CODE },
+              runtime_current: { isNot: null },
+            },
+          },
+        },
+      ],
+    },
+    select: publicConfigSelect,
+  }),
+);
+
 const getSnapshot = async (user_id: string) => {
   const [
     server_time_rows,
@@ -232,43 +279,8 @@ const getSnapshot = async (user_id: string) => {
       _min: { accepted_at: true },
       _max: { accepted_at: true },
     }),
-    prisma.teenPattiRound.findMany({
-      where: {
-        game: { code: TEEN_PATTI_GAME_CODE },
-        status: { in: public_result_statuses },
-        result: { isNot: null },
-      },
-      select: {
-        id: true,
-        round_number: true,
-        status: true,
-        result_reveal_at: true,
-        closed_at: true,
-        result: { select: publicResultSelect },
-      },
-      orderBy: { round_number: 'desc' },
-      take: 21,
-    }),
-    prisma.teenPattiConfigVersion.findMany({
-      where: {
-        OR: [
-          {
-            active_runtime_states: {
-              some: { game: { code: TEEN_PATTI_GAME_CODE } },
-            },
-          },
-          {
-            rounds: {
-              some: {
-                game: { code: TEEN_PATTI_GAME_CODE },
-                runtime_current: { isNot: null },
-              },
-            },
-          },
-        ],
-      },
-      select: publicConfigSelect,
-    }),
+    readPublicHistory(),
+    readPublicConfigs(),
     prisma.teenPattiRoundResult.findFirst({
       where: {
         round: {
@@ -441,7 +453,7 @@ const getSnapshot = async (user_id: string) => {
       round.result ? [toLeaderboardTarget(round.result)] : [],
     ),
   ];
-  const top_winners_by_round = await getTeenPattiTopWinnersByRound(
+  const top_winners_by_round = await readSnapshotWinners(
     leaderboard_targets,
   );
 
@@ -730,39 +742,34 @@ const placeBetTransaction = async (
         wallet_debit_ledger_id: ledger_id,
       },
     });
-    const bettor_option_aggregate = await tx.teenPattiBet.aggregate({
-      where: {
-        round_id: barrier.id,
-        option_version_id: barrier.option_id,
-        user_id,
-      },
-      _sum: { amount: true },
-      _count: { _all: true },
-      _min: { accepted_at: true },
-      _max: { accepted_at: true },
-    });
-    const option_aggregate = await tx.teenPattiBet.aggregate({
-      where: {
-        round_id: barrier.id,
-        option_version_id: barrier.option_id,
-      },
-      _sum: { amount: true },
-    });
-    const round_aggregate = await tx.teenPattiBet.aggregate({
-      where: { round_id: barrier.id },
-      _count: { _all: true },
-    });
-    const round_players = await tx.teenPattiBet.findMany({
-      where: { round_id: barrier.id },
-      distinct: ['user_id'],
-      select: { user_id: true },
-    });
-    if (
-      bettor_option_aggregate._sum.amount === null ||
-      bettor_option_aggregate._min.accepted_at === null ||
-      bettor_option_aggregate._max.accepted_at === null ||
-      option_aggregate._sum.amount === null
-    ) {
+    // This transaction sees its own insert. Compute the identical public
+    // counters in a single round scan, including bots as before. PostgreSQL
+    // returns SUM(bigint) as numeric, so carry it losslessly through text.
+    const [totals] = await tx.$queryRaw<Array<{
+      user_total: string | null;
+      option_total: string | null;
+      bet_count: number;
+      first_bet_at: Date | null;
+      last_bet_at: Date | null;
+      player_count: number;
+      round_bet_count: number;
+    }>>(Prisma.sql`
+      SELECT (SUM(amount) FILTER (WHERE mine))::text AS user_total,
+             (SUM(amount) FILTER (WHERE chosen))::text AS option_total,
+             (COUNT(*) FILTER (WHERE mine))::int AS bet_count,
+             MIN(accepted_at) FILTER (WHERE mine) AS first_bet_at,
+             MAX(accepted_at) FILTER (WHERE mine) AS last_bet_at,
+             COUNT(DISTINCT user_id)::int AS player_count,
+             COUNT(*)::int AS round_bet_count
+      FROM (
+        SELECT amount, accepted_at, user_id,
+               option_version_id = ${barrier.option_id} AS chosen,
+               option_version_id = ${barrier.option_id} AND user_id = ${user_id} AS mine
+        FROM teen_patti_bets WHERE round_id = ${barrier.id}
+      ) AS bets
+    `);
+    if (!totals || totals.user_total === null || totals.option_total === null ||
+        totals.first_bet_at === null || totals.last_bet_at === null) {
       throw new Error('Accepted Teen Patti bet aggregate is unavailable');
     }
 
@@ -783,13 +790,13 @@ const placeBetTransaction = async (
         option_id: barrier.option_id,
         amount,
         accepted_at: bet.accepted_at,
-        user_total_amount: bettor_option_aggregate._sum.amount,
-        option_total_amount: option_aggregate._sum.amount,
-        bet_count: bettor_option_aggregate._count._all,
-        first_bet_at: bettor_option_aggregate._min.accepted_at,
-        last_bet_at: bettor_option_aggregate._max.accepted_at,
-        player_count: round_players.length,
-        round_bet_count: round_aggregate._count._all,
+        user_total_amount: BigInt(totals.user_total),
+        option_total_amount: BigInt(totals.option_total),
+        bet_count: totals.bet_count,
+        first_bet_at: totals.first_bet_at,
+        last_bet_at: totals.last_bet_at,
+        player_count: totals.player_count,
+        round_bet_count: totals.round_bet_count,
       },
       attachUserId(user_id, resolveGameIdentitySync(user_id)),
     );

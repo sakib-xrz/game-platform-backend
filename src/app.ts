@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import config from '@/config';
 import routes from '@/routes';
 import { apiRateLimiter } from '@/middlewares/rate-limiter';
+import { playerTiming } from '@/middlewares/player-timing';
 import requestContext from '@/middlewares/request-context';
 import globalErrorHandler from '@/middlewares/global-error-handler';
 import notFound from '@/middlewares/not-found';
@@ -14,6 +15,7 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(requestContext);
+app.use(playerTiming);
 app.use(
   helmet({
     frameguard: false, // Allow 3rd party host apps to embed games in WebView and iframes
@@ -31,6 +33,8 @@ app.use(
       callback(null, true);
     },
     credentials: true,
+    // Cache only the browser's CORS permission, never the game response.
+    maxAge: 3600,
     allowedHeaders: [
       'Content-Type',
       'Authorization',
@@ -47,7 +51,7 @@ app.use(
       'X-Operator-Id',
       'X-Player-Token',
     ],
-    exposedHeaders: ['Idempotency-Key', 'X-Request-Id'],
+    exposedHeaders: ['Idempotency-Key', 'X-Request-Id', 'Server-Timing'],
   }),
 );
 app.use(

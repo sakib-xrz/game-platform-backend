@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import httpStatus from 'http-status';
 import AppError from '@/errors/app-error';
 import catchAsync from '@/utils/catch-async';
+import { wakeOutbox } from '@/workers/outbox.worker';
 import sendResponse from '@/utils/send-response';
 import Lucky77Service from './lucky-77.services';
 import type { PlaceBetBody } from './lucky-77.validation';
@@ -28,6 +29,7 @@ const placeBet = catchAsync(async (req: Request, res: Response) => {
     requireUserId(req),
     req.body as PlaceBetBody,
   );
+  wakeOutbox();
   sendResponse(res, {
     statusCode: httpStatus.CREATED,
     success: true,

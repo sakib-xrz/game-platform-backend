@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import TeenPattiService from '@/modules/teen-patti/teen-patti.services';
 
 const mocks = vi.hoisted(() => {
+  const ordered = vi.fn();
   const tx = {
     $queryRaw: vi.fn(),
     idempotencyRecord: {
@@ -11,7 +12,6 @@ const mocks = vi.hoisted(() => {
     teenPattiBet: {
       aggregate: vi.fn(),
       create: vi.fn(),
-      findMany: vi.fn(),
     },
     wallet: { findFirst: vi.fn() },
     walletLedger: { create: vi.fn() },
@@ -19,9 +19,11 @@ const mocks = vi.hoisted(() => {
   };
   return {
     tx,
+    ordered,
     globalIdempotencyFindUnique: vi.fn(),
     ensureWallet: vi.fn(),
     acceptedDates: [] as Date[],
+    totals: vi.fn(),
   };
 });
 
@@ -71,7 +73,7 @@ const queueRawSuccess = (
   amount: bigint,
   wallet_version: number,
 ) => {
-  mocks.tx.$queryRaw
+  mocks.ordered
     .mockResolvedValueOnce([{ id: `idempotency-${wallet_version}` }])
     .mockResolvedValueOnce([barrier(option_id, amount)])
     .mockResolvedValueOnce([
@@ -93,16 +95,16 @@ const queueAggregates = (
   first_bet_at: Date,
   last_bet_at: Date,
 ) => {
-  mocks.tx.teenPattiBet.aggregate
-    .mockResolvedValueOnce({ _sum: { amount: exposure } })
-    .mockResolvedValueOnce({
-      _sum: { amount: user_total },
-      _count: { _all: bet_count },
-      _min: { accepted_at: first_bet_at },
-      _max: { accepted_at: last_bet_at },
-    })
-    .mockResolvedValueOnce({ _sum: { amount: option_total } })
-    .mockResolvedValueOnce({ _count: { _all: round_bet_count } });
+  mocks.tx.teenPattiBet.aggregate.mockResolvedValueOnce({ _sum: { amount: exposure } });
+  mocks.totals.mockResolvedValueOnce([{
+    user_total: user_total.toString(),
+    option_total: option_total.toString(),
+    bet_count,
+    round_bet_count,
+    first_bet_at,
+    last_bet_at,
+    player_count: 3,
+  }]);
 };
 
 describe('Teen Patti bet transaction contract', () => {
@@ -112,9 +114,12 @@ describe('Teen Patti bet transaction contract', () => {
     mocks.tx.walletLedger.create.mockResolvedValue({ id: 'ledger-1' });
     mocks.tx.idempotencyRecord.update.mockResolvedValue({});
     mocks.tx.outboxEvent.createMany.mockResolvedValue({ count: 3 });
-    mocks.tx.teenPattiBet.findMany.mockResolvedValue([
-      { user_id: 'player-1' },
-    ]);
+    const raw = mocks.tx.$queryRaw.mockReset();
+    const previous = mocks.ordered.mockReset();
+    // Route aggregate reads separately from the ordered lock/debit fixtures.
+    raw.mockImplementation((sql) => sql.text.includes('AS round_bet_count')
+      ? mocks.totals(sql)
+      : previous(sql));
     mocks.tx.teenPattiBet.create.mockImplementation(
       async ({ data }: { data: { id: string } }) => ({
         id: data.id,
@@ -176,7 +181,7 @@ describe('Teen Patti bet transaction contract', () => {
   });
 
   it('rejects an arbitrary amount even when it is within min/max limits', async () => {
-    mocks.tx.$queryRaw
+    mocks.ordered
       .mockResolvedValueOnce([{ id: 'idempotency-invalid-chip' }])
       .mockResolvedValueOnce([barrier(hand_a, null)]);
 
@@ -201,12 +206,6 @@ describe('Teen Patti bet transaction contract', () => {
     mocks.acceptedDates.push(accepted_at);
     queueRawSuccess(hand_a, 500n, 9);
     queueAggregates(200n, 700n, 2, 1_700n, 9, first_bet_at, accepted_at);
-    mocks.tx.teenPattiBet.findMany.mockResolvedValue([
-      { user_id: 'player-1' },
-      { user_id: 'player-2' },
-      { user_id: 'player-3' },
-    ]);
-
     await TeenPattiService.placeBet('player-1', {
       round_id,
       option_id: hand_a,
@@ -214,6 +213,8 @@ describe('Teen Patti bet transaction contract', () => {
       client_request_id: 'request-public-event',
     });
 
+    expect(mocks.totals).toHaveBeenCalledTimes(1);
+    expect(mocks.totals.mock.calls[0]![0].values).toEqual([hand_a, hand_a, 'player-1', round_id]);
     const events = mocks.tx.outboxEvent.createMany.mock.calls[0]![0].data;
     expect(events.map((event: { event_type: string }) => event.event_type)).toEqual([
       'teen_patti.bet.accepted',

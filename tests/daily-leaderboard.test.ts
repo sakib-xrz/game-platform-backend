@@ -113,9 +113,9 @@ describe('DailyLeaderboardService', () => {
           total_payout: '500000',
           total_refund: '0',
           win_count: 12,
+          total: 1,
         },
       ])
-      .mockResolvedValueOnce([{ total: '1' }])
       .mockResolvedValueOnce([
         {
           user_id: 'usr_real_champion',
@@ -174,10 +174,9 @@ describe('DailyLeaderboardService', () => {
           total_payout: '1000',
           total_refund: '0',
           win_count: 5,
+          total: 3,
         },
       ])
-      // participant count
-      .mockResolvedValueOnce([{ total: '3' }])
       // caller aggregate
       .mockResolvedValueOnce([
         {
@@ -196,6 +195,7 @@ describe('DailyLeaderboardService', () => {
       'today',
       'usr_me',
     );
+    expect(profitable.totalParticipants).toBe(3);
     expect(profitable.currentUser).toMatchObject({
       userId: 'usr_me',
       rank: 2,
@@ -209,7 +209,6 @@ describe('DailyLeaderboardService', () => {
     mocks.platformUserFindMany.mockResolvedValue([]);
     mocks.queryRaw
       .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ total: '0' }])
       .mockResolvedValueOnce([
         {
           user_id: 'usr_me',
@@ -238,8 +237,7 @@ describe('DailyLeaderboardService', () => {
     ] as const) {
       mocks.queryRaw.mockReset();
       mocks.queryRaw
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ total: '0' }]);
+        .mockResolvedValueOnce([]);
       const result = await DailyLeaderboardService.getDailyLeaderboard(
         gameCode,
         'yesterday',
@@ -251,11 +249,26 @@ describe('DailyLeaderboardService', () => {
     }
   });
 
+  it('shares only the public aggregation across concurrent cache misses', async () => {
+    mocks.queryRaw.mockResolvedValue([]);
+    const responses = await Promise.all(['one', 'two'].map((id) =>
+      DailyLeaderboardService.getDailyLeaderboard('greedy', 'today', id),
+    ));
+    expect(responses.map((result) => result.currentUser?.userId)).toEqual(['one', 'two']);
+    expect(mocks.queryRaw).toHaveBeenCalledTimes(3);
+    const [board, ...personal] = mocks.queryRaw.mock.calls.map(([sql]) => sql);
+    expect(board.text).toContain('COUNT(*) OVER ()');
+    for (const sql of personal) {
+      expect(sql.text).toContain('AND b.user_id =');
+      expect(sql.text).toContain('AND p.user_id =');
+      expect(sql.text).toContain('AND f.user_id =');
+    }
+  });
+
   it('excludes bots via getActiveBotIds and never invents mock winners', async () => {
     mocks.getActiveBotIds.mockResolvedValue(['bot-alpha', 'bot-beta']);
     mocks.queryRaw
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ total: '0' }]);
+      .mockResolvedValueOnce([]);
 
     const result = await DailyLeaderboardService.getDailyLeaderboard('lucky-77');
     expect(mocks.getActiveBotIds).toHaveBeenCalled();

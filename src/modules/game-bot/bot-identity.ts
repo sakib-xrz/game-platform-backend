@@ -15,23 +15,27 @@ type BotRecord = {
 };
 
 let memory_loaded_at = 0;
-let memory_bot_records: BotRecord[] = [];
+// Build the lookups once per refresh. The public identity functions only
+// read them; repeatedly rebuilding two full maps on every tap is unnecessary.
+function indexBots(records: BotRecord[]) {
+  return {
+    ids: new Set(records.map((bot) => bot.id)),
+    profiles: new Map(records.map((bot) => [
+      bot.id, { display_name: bot.display_name, avatar_url: bot.avatar_url },
+    ])),
+    records,
+  };
+}
+let memory = indexBots([]);
 
 const loadActiveBots = async () => {
   const now = Date.now();
-  if (now - memory_loaded_at < CACHE_TTL_SECONDS * 1000 && memory_bot_records.length > 0) {
-    return {
-      ids: new Set(memory_bot_records.map((bot) => bot.id)),
-      profiles: new Map(
-        memory_bot_records.map((bot) => [bot.id, { display_name: bot.display_name, avatar_url: bot.avatar_url }]),
-      ),
-      records: memory_bot_records,
-    };
+  if (now - memory_loaded_at < CACHE_TTL_SECONDS * 1000 && memory.records.length > 0) {
+    return memory;
   }
 
   if (redisClient.isReady) {
     const cached_ids = await redisClient.sMembers(BOT_CACHE_KEY);
-    const cached_profiles = await redisClient.hGetAll(BOT_PROFILE_CACHE_KEY);
     if (cached_ids.length > 0) {
       const bots = prisma.gameBot
         ? await prisma.gameBot.findMany({
@@ -39,15 +43,9 @@ const loadActiveBots = async () => {
             select: { id: true, display_name: true, avatar_url: true, persona_seed: true, game_code: true },
           })
         : [];
-      memory_bot_records = bots;
+      memory = indexBots(bots);
       memory_loaded_at = now;
-      return {
-        ids: new Set(bots.map((bot) => bot.id)),
-        profiles: new Map(
-          bots.map((bot) => [bot.id, { display_name: bot.display_name, avatar_url: bot.avatar_url }]),
-        ),
-        records: bots,
-      };
+      return memory;
     }
   }
 
@@ -57,7 +55,7 @@ const loadActiveBots = async () => {
         select: { id: true, display_name: true, avatar_url: true, persona_seed: true, game_code: true },
       })
     : [];
-  memory_bot_records = bots;
+  memory = indexBots(bots);
   memory_loaded_at = now;
 
   if (redisClient.isReady) {
@@ -77,14 +75,10 @@ const loadActiveBots = async () => {
     }
   }
 
-  return {
-    ids: new Set(bots.map((bot) => bot.id)),
-    profiles: new Map(
-      bots.map((bot) => [bot.id, { display_name: bot.display_name, avatar_url: bot.avatar_url }]),
-    ),
-    records: bots,
-  };
+  return memory;
 };
+
+export const botIdentityVersion = (): number => memory_loaded_at;
 
 export const refreshBotIdentityCache = async (): Promise<void> => {
   memory_loaded_at = 0;
@@ -97,7 +91,7 @@ export const isBotUserId = async (user_id: string): Promise<boolean> => {
 };
 
 export const isBotUserIdSync = (user_id: string): boolean =>
-  memory_bot_records.some((bot) => bot.id === user_id);
+  memory.ids.has(user_id);
 
 export const getActiveBotIds = async (): Promise<string[]> => {
   const { ids } = await loadActiveBots();
@@ -144,7 +138,7 @@ export const resolveGameIdentities = async (
 };
 
 export const resolveGameIdentitySync = (user_id: string): GamePublicIdentity => {
-  const bot = memory_bot_records.find((record) => record.id === user_id);
+  const bot = memory.profiles.get(user_id);
   if (bot) {
     return { display_name: bot.display_name, avatar_url: bot.avatar_url };
   }

@@ -7,6 +7,8 @@ import {
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
+import { snapshotWinners } from '@/modules/round-history/snapshot-winners';
+import { shareRead } from '@/utils/share-read';
 import { historyPrefix } from '@/modules/round-history/history-prefix';
 import {
   ensureWallet,
@@ -196,6 +198,51 @@ const getCachedDailyRoundNumber = (
   return pending;
 };
 
+const readSnapshotWinners = snapshotWinners(getGreedyTopWinnersByRound);
+
+const readPublicHistory = shareRead(() =>
+  prisma.greedyRound.findMany({
+    where: {
+      game: { code: GREEDY_GAME_CODE },
+      status: { in: public_result_statuses },
+      result: { isNot: null },
+    },
+    select: {
+      id: true,
+      round_number: true,
+      status: true,
+      result_reveal_at: true,
+      closed_at: true,
+      result: { select: publicResultSelect },
+    },
+    orderBy: { round_number: 'desc' },
+    take: 21,
+  }),
+);
+
+const readPublicConfigs = shareRead(() =>
+  prisma.greedyConfigVersion.findMany({
+    where: {
+      OR: [
+        {
+          active_runtime_states: {
+            some: { game: { code: GREEDY_GAME_CODE } },
+          },
+        },
+        {
+          rounds: {
+            some: {
+              game: { code: GREEDY_GAME_CODE },
+              runtime_current: { isNot: null },
+            },
+          },
+        },
+      ],
+    },
+    select: publicConfigSelect,
+  }),
+);
+
 const getSnapshot = async (user_id: string) => {
   const [
     game,
@@ -261,43 +308,8 @@ const getSnapshot = async (user_id: string) => {
       },
       orderBy: { created_at: 'asc' },
     }),
-    prisma.greedyRound.findMany({
-      where: {
-        game: { code: GREEDY_GAME_CODE },
-        status: { in: public_result_statuses },
-        result: { isNot: null },
-      },
-      select: {
-        id: true,
-        round_number: true,
-        status: true,
-        result_reveal_at: true,
-        closed_at: true,
-        result: { select: publicResultSelect },
-      },
-      orderBy: { round_number: 'desc' },
-      take: 21,
-    }),
-    prisma.greedyConfigVersion.findMany({
-      where: {
-        OR: [
-          {
-            active_runtime_states: {
-              some: { game: { code: GREEDY_GAME_CODE } },
-            },
-          },
-          {
-            rounds: {
-              some: {
-                game: { code: GREEDY_GAME_CODE },
-                runtime_current: { isNot: null },
-              },
-            },
-          },
-        ],
-      },
-      select: publicConfigSelect,
-    }),
+    readPublicHistory(),
+    readPublicConfigs(),
     prisma.greedyRoundResult.findFirst({
       where: {
         round: {
@@ -444,7 +456,7 @@ const getSnapshot = async (user_id: string) => {
   ];
   const [top_winners_by_round, daily_round_number, betting_blocked] =
     await Promise.all([
-      getGreedyTopWinnersByRound(leaderboard_targets),
+      readSnapshotWinners(leaderboard_targets),
       current_round
         ? getCachedDailyRoundNumber(current_round.id, () =>
             computeGreedyDailyRoundNumber({

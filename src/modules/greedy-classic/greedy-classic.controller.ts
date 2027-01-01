@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import httpStatus from 'http-status';
 import AppError from '@/errors/app-error';
 import catchAsync from '@/utils/catch-async';
+import { wakeOutbox } from '@/workers/outbox.worker';
 import sendResponse from '@/utils/send-response';
 import GreedyClassicService from './greedy-classic.services';
 import type { PlaceBetBody } from './greedy-classic.validation';
@@ -38,6 +39,7 @@ const placeBet = catchAsync(async (req: Request, res: Response) => {
     requireUserId(req),
     req.body as PlaceBetBody,
   );
+  wakeOutbox();
   sendResponse(res, {
     statusCode: httpStatus.CREATED,
     success: true,

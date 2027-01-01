@@ -223,10 +223,12 @@ export async function syncSeamlessUserBalance(userId: string): Promise<bigint> {
 
   // While a debit or credit for this player is still in flight the host and
   // local figures legitimately differ; overwriting now would lose it.
-  const in_flight = await prisma.seamlessWalletTransfer.count({
-    where: { user_id: userId, status: { in: ['pending', 'processing'] } },
-  });
-  if (in_flight > 0) return wallet.balance;
+  // Use a fixed predicate so prepared statements can use the partial index.
+  const in_flight = await prisma.$queryRaw<Array<{ present: number }>>`
+    SELECT 1 AS present FROM seamless_wallet_transfers
+    WHERE user_id = ${userId} AND status IN ('pending', 'processing')
+    LIMIT 1`;
+  if (in_flight.length) return wallet.balance;
 
   // Only overwrite if no bet/payout touched the wallet while we asked the host.
   const updated = await prisma.wallet.updateMany({
@@ -340,7 +342,9 @@ export async function withPlayerBetLock<T>(
     }
   });
   inProcessPlayerChains.set(userId, tracked);
-  return next;
+  // The caller must handle the promise created by finally as well as the
+  // underlying rejection, e.g. a normal round-closed response.
+  return tracked;
 }
 
 /**

@@ -6,6 +6,23 @@ import { logger } from '@/utils/logger';
 
 let timer: NodeJS.Timeout | null = null;
 let running = false;
+let requested = false;
+let scheduled: NodeJS.Immediate | undefined;
+
+// Only signal from a successful HTTP bet, after its transaction has committed.
+// One wake-up per burst. Keep the poll for worker events and crash recovery.
+export const wakeOutbox = (): void => {
+  if (!timer) return;
+  if (running) {
+    requested = true;
+    return;
+  }
+  if (scheduled) return;
+  scheduled = setImmediate(() => {
+    scheduled = undefined;
+    if (timer) void processBatch();
+  });
+};
 const worker_id = `outbox-${process.pid}`;
 /** Events claimed and published per round trip set. */
 const BATCH_SIZE = 200;
@@ -109,6 +126,10 @@ const processBatch = async (): Promise<void> => {
     logger.error('outbox_worker_failed', { error });
   } finally {
     running = false;
+    if (requested) {
+      requested = false;
+      wakeOutbox();
+    }
   }
 };
 
@@ -120,4 +141,7 @@ export const startOutboxWorker = (): void => {
 export const stopOutboxWorker = (): void => {
   if (timer) clearInterval(timer);
   timer = null;
+  requested = false;
+  if (scheduled) clearImmediate(scheduled);
+  scheduled = undefined;
 };

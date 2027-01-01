@@ -12,7 +12,6 @@ import {
   isLeaderboardGameCode,
   leaderboardCacheKey,
   mapAggregateRow,
-  type AggregatedPlayerRow,
   type GameTableSet,
   type LeaderboardGameCode,
   type LeaderboardPeriod,
@@ -98,6 +97,7 @@ const playerStatsCte = (
   from: Date,
   to: Date,
   botIds: string[],
+  userId?: string,
 ) => Prisma.sql`
   WITH bet_totals AS (
     SELECT
@@ -108,6 +108,7 @@ const playerStatsCte = (
     WHERE r.created_at >= ${from}
       AND r.created_at < ${to}
       ${excludeBotsSql('b.user_id', botIds)}
+      ${userId ? Prisma.sql`AND b.user_id = ${userId}` : Prisma.empty}
     GROUP BY b.user_id
   ),
   payout_totals AS (
@@ -120,6 +121,7 @@ const playerStatsCte = (
     WHERE r.created_at >= ${from}
       AND r.created_at < ${to}
       ${excludeBotsSql('p.user_id', botIds)}
+      ${userId ? Prisma.sql`AND p.user_id = ${userId}` : Prisma.empty}
     GROUP BY p.user_id
   ),
   refund_totals AS (
@@ -131,6 +133,7 @@ const playerStatsCte = (
     WHERE r.created_at >= ${from}
       AND r.created_at < ${to}
       ${excludeBotsSql('f.user_id', botIds)}
+      ${userId ? Prisma.sql`AND f.user_id = ${userId}` : Prisma.empty}
     GROUP BY f.user_id
   ),
   all_users AS (
@@ -169,10 +172,7 @@ const queryPlayerAggregates = async (
   to: Date,
   botIds: string[],
   options?: { userId?: string; profitableOnly?: boolean; limit?: number },
-): Promise<AggregatedPlayerRow[]> => {
-  const userFilter = options?.userId
-    ? Prisma.sql`AND player_stats.user_id = ${options.userId}`
-    : Prisma.empty;
+) => {
   const havingFilter = options?.profitableOnly
     ? Prisma.sql`AND player_stats.net_profit > 0`
     : Prisma.empty;
@@ -188,18 +188,19 @@ const queryPlayerAggregates = async (
       total_payout: string;
       total_refund: string;
       win_count: number;
+      total: number;
     }>
   >(Prisma.sql`
-    ${playerStatsCte(tables, from, to, botIds)}
+    ${playerStatsCte(tables, from, to, botIds, options?.userId)}
     SELECT
       player_stats.user_id,
       player_stats.total_bet::text AS total_bet,
       player_stats.total_payout::text AS total_payout,
       player_stats.total_refund::text AS total_refund,
-      player_stats.win_count
+      player_stats.win_count,
+      (COUNT(*) OVER ())::int AS total
     FROM player_stats
     WHERE TRUE
-      ${userFilter}
       ${havingFilter}
     ORDER BY
       player_stats.net_profit DESC,
@@ -208,22 +209,8 @@ const queryPlayerAggregates = async (
     ${limitClause}
   `);
 
-  return rows.map(mapAggregateRow);
-};
-
-const countProfitableParticipants = async (
-  tables: GameTableSet,
-  from: Date,
-  to: Date,
-  botIds: string[],
-): Promise<number> => {
-  const rows = await prisma.$queryRaw<Array<{ total: string }>>(Prisma.sql`
-    ${playerStatsCte(tables, from, to, botIds)}
-    SELECT COUNT(*)::text AS total
-    FROM player_stats
-    WHERE player_stats.net_profit > 0
-  `);
-  return Number(rows[0]?.total ?? 0);
+  // Count the filtered set before LIMIT, without another full day aggregation.
+  return { aggregates: rows.map(mapAggregateRow), totalParticipants: rows[0]?.total ?? 0 };
 };
 
 const countPlayersAhead = async (
@@ -274,13 +261,10 @@ const buildCachedBoard = async (
   resetsAt: Date,
   botIds: string[],
 ): Promise<CachedBoard> => {
-  const [aggregates, totalParticipants] = await Promise.all([
-    queryPlayerAggregates(tables, from, to, botIds, {
-      profitableOnly: true,
-      limit: LEADERBOARD_TOP_LIMIT,
-    }),
-    countProfitableParticipants(tables, from, to, botIds),
-  ]);
+  const { aggregates, totalParticipants } = await queryPlayerAggregates(tables, from, to, botIds, {
+    profitableOnly: true,
+    limit: LEADERBOARD_TOP_LIMIT,
+  });
 
   const profiles = await loadProfiles(aggregates.map((row) => row.userId));
   const entries = aggregates.map((row, index) => {
@@ -312,13 +296,13 @@ const resolveCallerStanding = async (
   currentUserId: string,
   boardEntries: CachedBoard['entries'],
 ): Promise<CurrentUserStanding> => {
-  const profiles = await loadProfiles([currentUserId]);
-  const profile = profiles.get(currentUserId);
   const inBoard = boardEntries.find((entry) => entry.userId === currentUserId);
-  const callerRows = await queryPlayerAggregates(tables, from, to, botIds, {
-    userId: currentUserId,
-  });
-  const caller = callerRows[0];
+  const [{ aggregates }, profiles] = await Promise.all([
+    queryPlayerAggregates(tables, from, to, botIds, { userId: currentUserId }),
+    inBoard ? undefined : loadProfiles([currentUserId]),
+  ]);
+  const profile = profiles?.get(currentUserId);
+  const caller = aggregates[0];
   const totalBet = (caller?.totalBet ?? 0n).toString();
 
   if (inBoard) {
@@ -352,6 +336,9 @@ const resolveCallerStanding = async (
   };
 };
 
+// Share public work on a cache miss. Each caller still gets a separate standing.
+const pendingBoards = new Map<string, Promise<CachedBoard>>();
+
 export const getDailyLeaderboard = async (
   gameCode: string,
   period: LeaderboardPeriod = 'today',
@@ -380,19 +367,25 @@ export const getDailyLeaderboard = async (
       ? LEADERBOARD_TODAY_CACHE_TTL_SECONDS
       : LEADERBOARD_YESTERDAY_CACHE_TTL_SECONDS;
 
-  const botIds = [...(await getActiveBotIds())];
-
-  let board = await readCachedBoard(cacheKey);
+  const [botIds, cached] = await Promise.all([getActiveBotIds(), readCachedBoard(cacheKey)]);
+  let board = cached;
   if (!board) {
-    board = await buildCachedBoard(
-      tables,
-      window.from,
-      window.to,
-      window.date,
-      window.resetsAt,
-      botIds,
-    );
-    await writeCachedBoard(cacheKey, board, ttl);
+    let building = pendingBoards.get(cacheKey);
+    if (!building) {
+      building = buildCachedBoard(
+        tables,
+        window.from,
+        window.to,
+        window.date,
+        window.resetsAt,
+        botIds,
+      ).then(async (result) => {
+        await writeCachedBoard(cacheKey, result, ttl);
+        return result;
+      }).finally(() => { pendingBoards.delete(cacheKey); });
+      pendingBoards.set(cacheKey, building);
+    }
+    board = await building;
   }
 
   const entries: DailyLeaderboardEntry[] = board.entries.map((entry) => ({

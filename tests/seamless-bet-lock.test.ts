@@ -26,7 +26,7 @@ const redis = vi.hoisted(() => {
 vi.mock('@/infrastructure/redis/redis.client', () => ({ redisClient: redis.client }));
 vi.mock('@/lib/prisma', () => ({ default: {} }));
 
-import { withSeamlessBetLock } from '@/modules/platform-integration/seamless-wallet.services';
+import { withPlayerBetLock, withSeamlessBetLock } from '@/modules/platform-integration/seamless-wallet.services';
 
 const prepaid = { idempotencyKey: 'game-bet:x' };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -52,6 +52,14 @@ describe('withSeamlessBetLock', () => {
     const results = await Promise.all([1, 2, 3, 4].map(() => withSeamlessBetLock('u1', prepaid, job)));
     expect(results).toEqual(['done', 'done', 'done', 'done']);
     expect(maxRunning).toBe(1);
+    expect(redis.store.size).toBe(0);
+  });
+
+  it('propagates a refused bet once and releases the player queue', async () => {
+    await expect(withPlayerBetLock('u5', async () => {
+      throw new Error('closed');
+    })).rejects.toThrow('closed');
+    await expect(withPlayerBetLock('u5', async () => 'ok')).resolves.toBe('ok');
     expect(redis.store.size).toBe(0);
   });
 
