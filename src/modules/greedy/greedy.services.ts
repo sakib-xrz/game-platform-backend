@@ -199,6 +199,7 @@ const getCachedDailyRoundNumber = (
 };
 
 const readSnapshotWinners = snapshotWinners(getGreedyTopWinnersByRound);
+const readHistoryWinners = snapshotWinners(getGreedyTopWinnersByRound);
 
 const readPublicHistory = shareRead(() =>
   prisma.greedyRound.findMany({
@@ -1042,7 +1043,9 @@ const getRoundHistory = async (page = 1, limit = 20) => {
   };
 
   const prefix = await historyPrefix(GREEDY_GAME_CODE, game.id);
-  const [items, recentTotal] = await prisma.$transaction([
+  // Both public reads already use separate READ COMMITTED snapshots.
+  // Avoid opening a transaction and waiting for the page before counting.
+  const [items, recentTotal] = await Promise.all([
     prisma.greedyRound.findMany({
       where,
       select: {
@@ -1061,7 +1064,7 @@ const getRoundHistory = async (page = 1, limit = 20) => {
       where: { ...where, round_number: { gt: prefix.through } },
     }),
   ]);
-  const top_winners_by_round = await getGreedyTopWinnersByRound(
+  const top_winners_by_round = await readHistoryWinners(
     items.flatMap((item) =>
       item.result ? [toLeaderboardTarget(item.result)] : [],
     ),

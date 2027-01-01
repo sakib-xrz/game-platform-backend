@@ -55,6 +55,7 @@ const globalErrorHandler: ErrorRequestHandler = (err, req, res, _next) => {
   }
 
   code = resolveErrorCode(statusCode, message, code);
+  if (res.locals?.playerStarted !== undefined) res.locals.playerErrorCode = code;
 
   logger.error('request_failed', {
     method: req.method,

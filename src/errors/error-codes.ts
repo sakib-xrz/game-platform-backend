@@ -167,6 +167,8 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
   [/^Betting is closed for this round$/, 'BET_CLOSED'],
   [/^(Invalid betting option|Invalid betting deck|Bet amount is not an enabled chip denomination|You can back only one option per round)$/, 'BET_INVALID'],
   [/^Bet must be between /, 'BET_AMOUNT_OUT_OF_RANGE'],
+  // Explicitly retain the existing HTTP 400 code for this admin-only error.
+  [/^Bots do not have player profit limits$/, 'BAD_REQUEST'],
   [/^Maximum round bet limit exceeded$/, 'BET_ROUND_LIMIT'],
   [/^Wallet balance changed; retry the (bet|adjustment)$/, 'WALLET_BUSY_RETRY'],
   [/^Insufficient wallet balance/, 'INSUFFICIENT_BALANCE'],

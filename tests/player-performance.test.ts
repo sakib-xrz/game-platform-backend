@@ -49,3 +49,19 @@ it('keeps only bounded route labels and status classes in a timing window', () =
   });
   expect(collectTimings()).toEqual({});
 });
+
+it('partitions rejected bets by declared error codes only', () => {
+  for (const code of ['BET_CLOSED', 'BET_ROUND_LIMIT', 'private-detail']) {
+    const res = Object.assign(new EventEmitter(), {
+      locals: { playerErrorCode: code }, statusCode: 409,
+    });
+    playerTiming({ method: 'POST', path: '/api/v1/games/teen-patti/bets' } as Request,
+      res as unknown as Response, vi.fn());
+    res.emit('finish');
+  }
+  expect(Object.keys(collectTimings())).toEqual([
+    'teen-patti/bets:4xx:BET_CLOSED',
+    'teen-patti/bets:4xx:BET_ROUND_LIMIT',
+    'teen-patti/bets:4xx',
+  ]);
+});

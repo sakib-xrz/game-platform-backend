@@ -158,6 +158,7 @@ const decorateResult = <T extends ResultWithWinningOption>(
 };
 
 const readSnapshotWinners = snapshotWinners(getLucky77TopWinnersByRound);
+const readHistoryWinners = snapshotWinners(getLucky77TopWinnersByRound);
 
 const readPublicHistory = shareRead(() =>
   prisma.lucky77Round.findMany({
@@ -936,7 +937,9 @@ const getRoundHistory = async (page = 1, limit = 20) => {
   };
 
   const prefix = await historyPrefix(LUCKY_77_GAME_CODE, game.id);
-  const [items, recentTotal] = await prisma.$transaction([
+  // Both public reads already use separate READ COMMITTED snapshots.
+  // Avoid opening a transaction and waiting for the page before counting.
+  const [items, recentTotal] = await Promise.all([
     prisma.lucky77Round.findMany({
       where,
       select: {
@@ -955,7 +958,7 @@ const getRoundHistory = async (page = 1, limit = 20) => {
       where: { ...where, round_number: { gt: prefix.through } },
     }),
   ]);
-  const top_winners_by_round = await getLucky77TopWinnersByRound(
+  const top_winners_by_round = await readHistoryWinners(
     items.flatMap((item) =>
       item.result ? [toLeaderboardTarget(item.result)] : [],
     ),
