@@ -479,6 +479,7 @@ model GreedyRound {
   runtime_current GreedyRuntimeState?   @relation("runtime_current_round")
 
   @@unique([game_id, round_number])
+  @@index([round_number])
   @@index([game_id, status])
   @@index([status, betting_ends_at])
   @@index([created_at])
@@ -720,6 +721,7 @@ model TeenPattiRound {
   runtime_current TeenPattiRuntimeState?   @relation("teen_patti_runtime_current_round")
 
   @@unique([game_id, round_number])
+  @@index([round_number])
   @@index([game_id, status])
   @@index([status, betting_ends_at])
   @@index([created_at])
@@ -953,6 +955,7 @@ model Lucky77Round {
   runtime_current Lucky77RuntimeState?   @relation("lucky_77_runtime_current_round")
 
   @@unique([game_id, round_number])
+  @@index([round_number])
   @@index([game_id, status])
   @@index([status, betting_ends_at])
   @@index([created_at])
@@ -1187,6 +1190,7 @@ model GreedyClassicRound {
   runtime_current GreedyClassicRuntimeState?   @relation("greedy_classic_runtime_current_round")
 
   @@unique([game_id, round_number])
+  @@index([round_number])
   @@index([game_id, status])
   @@index([status, betting_ends_at])
   @@index([created_at])

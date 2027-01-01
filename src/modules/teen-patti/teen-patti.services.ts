@@ -7,6 +7,7 @@ import {
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
+import { historyPrefix } from '@/modules/round-history/history-prefix';
 import {
   ensureWallet,
   WalletInitializationRequiredError,
@@ -952,7 +953,8 @@ const getRoundHistory = async (page = 1, limit = 20) => {
     result: { isNot: null },
   };
 
-  const [items, total] = await prisma.$transaction([
+  const prefix = await historyPrefix(TEEN_PATTI_GAME_CODE, game.id);
+  const [items, recentTotal] = await prisma.$transaction([
     prisma.teenPattiRound.findMany({
       where,
       select: {
@@ -967,7 +969,9 @@ const getRoundHistory = async (page = 1, limit = 20) => {
       skip: pagination.skip,
       take: pagination.limit,
     }),
-    prisma.teenPattiRound.count({ where }),
+    prisma.teenPattiRound.count({
+      where: { ...where, round_number: { gt: prefix.through } },
+    }),
   ]);
   const top_winners_by_round = await getTeenPattiTopWinnersByRound(
     items.flatMap((item) =>
@@ -982,7 +986,7 @@ const getRoundHistory = async (page = 1, limit = 20) => {
         top_winners_by_round.get(round.id) ?? [],
       ),
     })),
-    total,
+    total: prefix.total + recentTotal,
     ...pagination,
   };
 };

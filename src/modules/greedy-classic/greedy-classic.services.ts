@@ -7,6 +7,7 @@ import {
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
+import { historyPrefix } from '@/modules/round-history/history-prefix';
 import {
   ensureWallet,
   WalletInitializationRequiredError,
@@ -923,7 +924,8 @@ const getRoundHistory = async (page = 1, limit = 20) => {
     result: { isNot: null },
   };
 
-  const [items, total] = await prisma.$transaction([
+  const prefix = await historyPrefix(GREEDY_CLASSIC_GAME_CODE, game.id);
+  const [items, recentTotal] = await prisma.$transaction([
     prisma.greedyClassicRound.findMany({
       where,
       select: {
@@ -938,7 +940,9 @@ const getRoundHistory = async (page = 1, limit = 20) => {
       skip: pagination.skip,
       take: pagination.limit,
     }),
-    prisma.greedyClassicRound.count({ where }),
+    prisma.greedyClassicRound.count({
+      where: { ...where, round_number: { gt: prefix.through } },
+    }),
   ]);
   const top_winners_by_round = await getGreedyClassicTopWinnersByRound(
     items.flatMap((item) =>
@@ -953,7 +957,7 @@ const getRoundHistory = async (page = 1, limit = 20) => {
         top_winners_by_round.get(item.id) ?? [],
       ),
     })),
-    total,
+    total: prefix.total + recentTotal,
     ...pagination,
   };
 };

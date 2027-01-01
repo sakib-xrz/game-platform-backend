@@ -11,6 +11,7 @@ import {
 } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import prisma from '@/lib/prisma';
+import { getOutboxCounts, type OutboxScope } from './outbox-health';
 import { fetchLatestRounds, hasRoundFilters } from './latest-rounds';
 import { redisClient } from '@/infrastructure/redis/redis.client';
 import { LUCKY_77_GAME_CODE, LUCKY_77_SOCKET_ROOM } from '@/modules/lucky-77/lucky-77.constant';
@@ -341,7 +342,7 @@ const listAuditLogs = async (query: OpsAuditLogQuery) => {
   return { items, total, ...pagination };
 };
 
-const getOperationsHealth = async () => {
+const getOperationsHealth = async (scope: OutboxScope = 'all') => {
   let database: 'ready' | 'not_ready' = 'ready';
   try { await prisma.$queryRaw`SELECT 1`; } catch { database = 'not_ready'; }
   if (database === 'not_ready') {
@@ -350,14 +351,14 @@ const getOperationsHealth = async () => {
   const [game, lease, outbox] = await Promise.all([
     prisma.game.findUnique({ where: { code: LUCKY_77_GAME_CODE }, include: { lucky_77_runtime_state: true } }),
     prisma.workerLease.findUnique({ where: { lease_key: WORKER_LEASE_KEY } }),
-    prisma.outboxEvent.groupBy({ by: ['status'], _count: { _all: true } }),
+    getOutboxCounts(scope),
   ]);
   const now = new Date();
-  return { database, redis: redisClient.isReady ? 'ready' : 'not_ready', game: game ? { status: game.status, runtime_status: game.lucky_77_runtime_state?.status ?? null, revision: game.lucky_77_runtime_state?.revision ?? null } : null, worker: lease ? { owner_id: lease.owner_id, lease_until: lease.lease_until, heartbeat_at: lease.heartbeat_at, healthy: lease.lease_until > now } : { healthy: false }, outbox: Object.fromEntries(outbox.map((item) => [item.status, item._count._all])) };
+  return { database, redis: redisClient.isReady ? 'ready' : 'not_ready', game: game ? { status: game.status, runtime_status: game.lucky_77_runtime_state?.status ?? null, revision: game.lucky_77_runtime_state?.revision ?? null } : null, worker: lease ? { owner_id: lease.owner_id, lease_until: lease.lease_until, heartbeat_at: lease.heartbeat_at, healthy: lease.lease_until > now } : { healthy: false }, outbox };
 };
 
 export const refreshOperationalAlerts = async () => {
-  const health = await getOperationsHealth();
+  const health = await getOperationsHealth('alerts');
   const conditions: Array<{ code: string; severity: 'warning' | 'critical'; message: string; metadata: Record<string, unknown> }> = [];
   if (health.database !== 'ready') {
     if (Date.now() - lastDatabaseUnavailableWebhookAt >= 5 * 60_000) {

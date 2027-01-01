@@ -7,6 +7,7 @@ import { initializeSocket } from '@/infrastructure/socket/socket';
 import { startOutboxWorker, stopOutboxWorker } from '@/workers/outbox.worker';
 import { startAuditRetentionWorker, stopAuditRetentionWorker } from '@/workers/audit-retention.worker';
 import { startOpsAlertWorker, stopOpsAlertWorker } from '@/workers/ops-alert.worker';
+import { warmHistoryCounts } from '@/modules/round-history/history-prefix';
 import { logger } from '@/utils/logger';
 
 let shutting_down = false;
@@ -23,6 +24,7 @@ const start = async (): Promise<void> => {
 
   http_server.listen(config.port, () => {
     logger.info('api_server_started', { port: config.port, env: config.node_env });
+    void warmHistoryCounts().catch((error) => logger.warn('history_warmup_failed', { error }));
   });
 
   const shutdown = async (signal: string): Promise<void> => {
