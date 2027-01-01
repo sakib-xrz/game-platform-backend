@@ -7,6 +7,7 @@ import { initializeSocket } from '@/infrastructure/socket/socket';
 import { startOutboxWorker, stopOutboxWorker } from '@/workers/outbox.worker';
 import { startAuditRetentionWorker, stopAuditRetentionWorker } from '@/workers/audit-retention.worker';
 import { startOpsAlertWorker, stopOpsAlertWorker } from '@/workers/ops-alert.worker';
+import { startDebitConnections } from '@/modules/platform-integration/wallet-debit-transport';
 import { startPlayerTimings } from '@/middlewares/player-timing';
 import { warmHistoryCounts } from '@/modules/round-history/history-prefix';
 import { logger } from '@/utils/logger';
@@ -20,6 +21,7 @@ const start = async (): Promise<void> => {
   const http_server = http.createServer(app);
   const io = initializeSocket(http_server);
   const playerTimings = startPlayerTimings();
+  const stopDebitConnections = startDebitConnections();
   startOutboxWorker();
   startAuditRetentionWorker();
   startOpsAlertWorker();
@@ -34,6 +36,7 @@ const start = async (): Promise<void> => {
     shutting_down = true;
     logger.info('api_server_shutting_down', { signal });
     clearInterval(playerTimings);
+    stopDebitConnections();
     stopOutboxWorker();
     stopAuditRetentionWorker();
     stopOpsAlertWorker();

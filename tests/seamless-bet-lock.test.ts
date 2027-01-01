@@ -52,6 +52,8 @@ describe('withSeamlessBetLock', () => {
     const results = await Promise.all([1, 2, 3, 4].map(() => withSeamlessBetLock('u1', prepaid, job)));
     expect(results).toEqual(['done', 'done', 'done', 'done']);
     expect(maxRunning).toBe(1);
+    expect(redis.client.set).toHaveBeenCalledTimes(4);
+    expect(redis.client.eval).toHaveBeenCalledTimes(4);
     expect(redis.store.size).toBe(0);
   });
 
@@ -90,6 +92,49 @@ describe('withSeamlessBetLock', () => {
     redis.client.isReady = false;
     await withSeamlessBetLock('u3', prepaid, async () => undefined);
     expect(redis.client.set).not.toHaveBeenCalled();
+  });
+
+  it('hands off locally in order even on failure, with a fresh Redis lock per bet', async () => {
+    const order: number[] = [];
+    const results = await Promise.allSettled(Array.from({ length: 12 }, (_, n) =>
+      withSeamlessBetLock('burst', prepaid, async () => {
+        order.push(n);
+        if (n === 4) throw Error('declined');
+        return n;
+      }),
+    ));
+    expect(order).toEqual(Array.from({ length: 12 }, (_, n) => n));
+    expect(results.filter(r => r.status === 'rejected')).toHaveLength(1);
+    expect(redis.client.set).toHaveBeenCalledTimes(12);
+    expect(redis.client.eval).toHaveBeenCalledTimes(12);
+    expect(redis.store.size).toBe(0);
+  });
+
+  it('still polls when another process holds the key', async () => {
+    redis.client.set.mockResolvedValueOnce(null);
+    await expect(withSeamlessBetLock('remote', prepaid, async () => 'ok')).resolves.toBe('ok');
+    expect(redis.client.set).toHaveBeenCalledTimes(2);
+    expect(redis.client.eval).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares the four-second budget with the Redis fallback and removes expired waiters', async () => {
+    vi.useFakeTimers();
+    try {
+      let release!: () => void;
+      const first = withSeamlessBetLock('stuck', prepaid, () => new Promise<void>(r => { release = r; }));
+      await vi.advanceTimersByTimeAsync(0);
+      const next = withSeamlessBetLock('stuck', prepaid, async () => 'ok');
+      await vi.advanceTimersByTimeAsync(4000);
+      await expect(next).resolves.toBe('ok');
+      expect(redis.client.set).toHaveBeenCalledTimes(2);
+      expect(redis.client.eval).not.toHaveBeenCalled();
+      release();
+      await first;
+      await expect(withSeamlessBetLock('stuck', prepaid, async () => 'done')).resolves.toBe('done');
+      expect(redis.store.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('still runs the bet if Redis errors (never refuses an already-debited bet)', async () => {

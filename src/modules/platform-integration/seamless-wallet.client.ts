@@ -2,6 +2,8 @@ import httpStatus from 'http-status';
 import AppError from '@/errors/app-error';
 import { generateSignedHeaders } from '@/utils/canonical-signature';
 import { logger } from '@/utils/logger';
+import { recordRouteTiming } from '@/utils/player-latency';
+import { tryWarmDebit, warmDebitConnection } from './wallet-debit-transport';
 
 export type SeamlessAppConfig = {
   id: string;
@@ -189,6 +191,7 @@ export class SeamlessWalletClient {
   static async getRemoteWalletInfo(
     app: SeamlessAppConfig,
     externalUserId: string,
+    requireBalance = false,
   ): Promise<SeamlessWalletInfo> {
     if (!app.wallet_base_url) {
       throw new AppError(
@@ -198,6 +201,7 @@ export class SeamlessWalletClient {
     }
 
     const baseUrl = cleanBaseUrl(app.wallet_base_url);
+    warmDebitConnection(baseUrl);
     const pathAndQuery = `/internal/wallet/${encodeURIComponent(externalUserId)}/balance`;
     const fullUrl = `${baseUrl}${pathAndQuery}`;
 
@@ -255,10 +259,14 @@ export class SeamlessWalletClient {
       }
 
       const data = (await response.json()) as SeamlessBalanceResponse;
-      const rawBalance = data.balance ?? (data as any)?.coins ?? 0;
+      const suppliedBalance = data.balance ?? (data as any)?.coins;
+      const rawBalance = suppliedBalance ?? 0;
       const balanceNum = typeof rawBalance === 'string' ? Number(rawBalance) : rawBalance;
-
-      if (Number.isNaN(balanceNum) || balanceNum < 0) {
+      const invalidMirrorRead = requireBalance && (
+        data.success === false || !Number.isSafeInteger(balanceNum) ||
+        !(typeof suppliedBalance === 'number' || (typeof suppliedBalance === 'string' && /^\d+$/.test(suppliedBalance)))
+      );
+      if (invalidMirrorRead || Number.isNaN(balanceNum) || balanceNum < 0) {
         throw new AppError(
           httpStatus.BAD_GATEWAY,
           'Host wallet returned an invalid balance value',
@@ -349,11 +357,20 @@ export class SeamlessWalletClient {
 
     let response: Response;
     try {
-      response = await fetchWithTimeout(fullUrl, {
-        method: 'POST',
-        headers,
-        body: rawBody,
-      });
+      const isGameBet = (params.type ?? 'game_bet') === 'game_bet';
+      const warm = isGameBet && tryWarmDebit(fullUrl, headers, rawBody, REQUEST_TIMEOUT_MS);
+      if (warm) {
+        response = await warm;
+      } else {
+        if (isGameBet) warmDebitConnection(fullUrl);
+        const started = performance.now();
+        response = await fetchWithTimeout(fullUrl, {
+          method: 'POST',
+          headers,
+          body: rawBody,
+        });
+        if (isGameBet) recordRouteTiming('host/headers:fetch', performance.now() - started);
+      }
     } catch (netErr: any) {
       // On network timeout or connection reset: check transaction lookup to avoid double charging
       logger.warn('seamless_debit_timeout_attempting_lookup', {

@@ -4,7 +4,7 @@ import prisma from '@/lib/prisma';
 import { Prisma, WalletLedgerType } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
 import { ensureWallet, walletForDebit } from '@/modules/wallet/wallet.services';
-import { recordHostDebit } from '@/utils/player-latency';
+import { recordHostDebit, recordRouteTiming } from '@/utils/player-latency';
 import { redisClient } from '@/infrastructure/redis/redis.client';
 import { logger } from '@/utils/logger';
 import {
@@ -252,7 +252,52 @@ export type PrepaidSeamlessDebit = {
   idempotencyKey: string;
   balanceAfter?: bigint;
   txId?: string;
+  mirrorCheck?: MirrorCheck;
 };
+
+type MirrorCheck = { walletId: string; version: number; balanceAfter: bigint };
+const mirrorTimers = new Map<string, NodeJS.Timeout>();
+
+// A late debit reply can show an older, higher host balance. Check the
+// display mirror only after the burst, outside the bet transaction. Never
+// replay a debit, edit ledger entries, or apply a read over newer activity.
+function scheduleMirrorCheck(userId: string, check: MirrorCheck) {
+  clearTimeout(mirrorTimers.get(userId));
+  const timer = setTimeout(() => {
+    mirrorTimers.delete(userId);
+    void verifyMirror(userId, check).catch(() => logger.warn('seamless_debit_mirror_check_failed'));
+  }, 350);
+  timer.unref();
+  mirrorTimers.set(userId, timer);
+}
+
+async function verifyMirror(userId: string, check: MirrorCheck) {
+  const context = await getUserWalletContext(userId);
+  if (!context.isSeamless || !context.platformApp || !context.externalUserId) return;
+  const info = await SeamlessWalletClient.getRemoteWalletInfo(context.platformApp, context.externalUserId, true);
+  if (info.locked || info.balance === check.balanceAfter) return;
+  await prisma.$transaction(async (tx) => {
+    const changed = await tx.$executeRaw`
+      UPDATE wallets SET balance = ${info.balance}, version = version + 1, updated_at = ${new Date()}
+      WHERE id = ${check.walletId} AND user_id = ${userId}
+        AND version = ${check.version} AND balance = ${check.balanceAfter}
+        AND NOT EXISTS (
+          SELECT 1 FROM seamless_wallet_transfers
+          WHERE user_id = ${userId} AND status IN ('pending', 'processing')
+        )`;
+    if (changed !== 1) return;
+    await tx.outboxEvent.create({
+      data: {
+        aggregate_type: 'wallet', aggregate_id: check.walletId,
+        event_type: 'wallet.balance.updated', socket_room: `user:${userId}`,
+        payload: {
+          wallet_id: check.walletId, balance: info.balance.toString(),
+          wallet_version: check.version + 1, reason: 'seamless_balance_sync',
+        },
+      },
+    });
+  });
+}
 
 /** Round table -> the bet and config tables the pre-debit check reads. */
 const BET_ROUND_TABLES: Record<string, { bets: string; configs: string }> = {
@@ -284,16 +329,73 @@ const RELEASE_LOCK_SCRIPT =
 
 const inProcessPlayerChains = new Map<string, Promise<unknown>>();
 
+// Wake one local waiter immediately after release. The Redis ownership
+// check is still mandatory for each turn across API processes. Both waits
+// share the original deadline, including the existing timeout behavior.
+type Release = () => void;
+const localWaiters = new Map<string, Set<Release>>();
+
+function takeLocalTurn(userId: string, deadline: number): Promise<Release | undefined> {
+  const current = localWaiters.get(userId);
+  const queue = current ?? new Set<Release>();
+  const release = () => {
+    const next = queue.values().next().value;
+    if (!next) {
+      localWaiters.delete(userId);
+      return;
+    }
+    queue.delete(next);
+    next();
+  };
+  if (!current) {
+    localWaiters.set(userId, queue);
+    return Promise.resolve(release);
+  }
+  return new Promise((resolve) => {
+    const wake = () => {
+      clearTimeout(timeout);
+      resolve(release);
+    };
+    const timeout = setTimeout(() => {
+      queue.delete(wake);
+      resolve(undefined);
+    }, Math.max(0, deadline - Date.now()));
+    queue.add(wake);
+  });
+}
+
 async function runWithRedisPlayerLock<T>(
   userId: string,
   fn: () => Promise<T>,
 ): Promise<T> {
   if (!redisClient?.isReady) return fn();
 
+  const started = performance.now();
+  const deadline = Date.now() + BET_LOCK_WAIT_MS;
+  const release = await takeLocalTurn(userId, deadline);
+  try {
+    return await acquireRedisPlayerLock(userId, deadline, async () => {
+      recordRouteTiming('bets/lock:wait', performance.now() - started);
+      const transactionStart = performance.now();
+      try {
+        return await fn();
+      } finally {
+        recordRouteTiming('bets/lock:work', performance.now() - transactionStart);
+      }
+    });
+  } finally {
+    release?.();
+  }
+}
+
+async function acquireRedisPlayerLock<T>(
+  userId: string,
+  deadline: number,
+  fn: () => Promise<T>,
+): Promise<T> {
   const key = `lock:seamless-bet:${userId}`;
   const token = randomUUID();
   let held = false;
-  const deadline = Date.now() + BET_LOCK_WAIT_MS;
   try {
     for (;;) {
       const ok = await redisClient.set(key, token, {
@@ -362,8 +464,10 @@ export async function withSeamlessBetLock<T>(
   prepaid: PrepaidSeamlessDebit | null,
   fn: () => Promise<T>,
 ): Promise<T> {
-  if (!prepaid || !redisClient.isReady) return fn();
-  return runWithRedisPlayerLock(userId, fn);
+  if (!prepaid) return fn();
+  const result = await runWithRedisPlayerLock(userId, fn);
+  if (prepaid.mirrorCheck) scheduleMirrorCheck(userId, prepaid.mirrorCheck);
+  return result;
 }
 
 /**
@@ -629,7 +733,11 @@ export async function processSeamlessBetDebit(
   const context = await getUserWalletContext(params.userId);
 
   if (context.isSeamless && context.platformApp && context.externalUserId && params.prepaid) {
-    return recordSeamlessDebitLocally(tx, params, context.platformApp.app_name, params.prepaid);
+    const recorded = await recordSeamlessDebitLocally(tx, params, context.platformApp.app_name, params.prepaid);
+    params.prepaid.mirrorCheck = params.prepaid.balanceAfter !== undefined && recorded.balanceAfter >= recorded.balanceBefore
+      ? { walletId: recorded.walletId, version: recorded.version, balanceAfter: recorded.balanceAfter }
+      : undefined;
+    return recorded;
   }
 
   if (context.isSeamless && context.platformApp && context.externalUserId) {

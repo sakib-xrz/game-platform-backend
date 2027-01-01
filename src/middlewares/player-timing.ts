@@ -32,7 +32,7 @@ export function startPlayerTimings(): NodeJS.Timeout {
   const timer = setInterval(() => {
     const routes = collectTimings();
     if (!redisClient.isReady || !Object.keys(routes).length) return;
-    const summary = { version: 3, at: new Date().toISOString(), windowSeconds: 30, routes };
+    const summary = { version: 4, at: new Date().toISOString(), windowSeconds: 30, routes };
     void redisClient.set(timingKey, JSON.stringify(summary), { EX: 90 }).catch(() => {});
   }, 30_000);
   timer.unref();
