@@ -1,3 +1,4 @@
+import { betPhase, betReplay, transactionClosed } from '@/utils/bet-timing';
 import { finishBet, insertWheelBet } from '@/modules/greedy/bet-writes';
 import { withBetTransaction } from '@/modules/greedy/greedy.utils';
 import httpStatus from 'http-status';
@@ -452,6 +453,7 @@ const placeBetTransaction = async (
         existing.status === IdempotencyStatus.completed &&
         existing.response_body
       ) {
+        betReplay();
         return existing.response_body as unknown as BetResponse;
       }
       throw new AppError(
@@ -464,6 +466,7 @@ const placeBetTransaction = async (
     // The worker needs an UPDATE lock to transition betting_open -> betting_locked,
     // so it must wait for every already-accepted/in-flight bet transaction to finish.
     // Check database time after waiting for any earlier tap from this player.
+    betPhase('roundCheck');
     const round_barrier = await tx.$queryRaw<
       Array<{
         id: string;
@@ -535,11 +538,13 @@ const placeBetTransaction = async (
       !barrier.betting_ends_at ||
       barrier.server_now >= barrier.betting_ends_at
     ) {
+      transactionClosed(!!prepaid, LUCKY_77_GAME_CODE, barrier);
       throw new AppError(
         httpStatus.CONFLICT,
         'Betting is closed for this round',
       );
     }
+    betPhase('write');
 
     if (
       !barrier.option_id ||
@@ -736,6 +741,7 @@ const placePlayerBet = async (user_id: string, payload: PlaceBetBody) => {
         existing.status === IdempotencyStatus.completed &&
         existing.response_body
       ) {
+        betReplay();
         return existing.response_body as unknown as BetResponse;
       }
     }

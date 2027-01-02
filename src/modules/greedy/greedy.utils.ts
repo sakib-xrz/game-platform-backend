@@ -1,3 +1,4 @@
+import { betPhase } from '@/utils/bet-timing';
 import { Prisma } from '@/generated/prisma/client';
 import prisma from '@/lib/prisma';
 import { resolveGameIdentitySync } from '@/modules/game-bot/bot-identity';
@@ -116,6 +117,7 @@ const withTransactionRetry = async <T>(
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
+      if (isolationLevel === Prisma.TransactionIsolationLevel.ReadCommitted) betPhase('beginTx');
       return await prisma.$transaction(fn, {
         isolationLevel,
         maxWait: 5000,
@@ -124,6 +126,7 @@ const withTransactionRetry = async <T>(
     } catch (error) {
       last_error = error;
       if (isRetryableTransactionError(error) && attempt < attempts) {
+        if (isolationLevel === Prisma.TransactionIsolationLevel.ReadCommitted) betPhase('retry');
         // A small jitter keeps simultaneous wallet updates from repeatedly
         // colliding again on the exact same retry boundary.
         await new Promise((resolve) =>
@@ -153,8 +156,14 @@ export const withBetTransaction = <T>(
   userId: string,
   fn: (tx: Prisma.TransactionClient) => Promise<T>,
 ) => withTransactionRetry(Prisma.TransactionIsolationLevel.ReadCommitted, async (tx) => {
+  betPhase('dbPlayerLock');
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(7101, hashtext(${userId}))`;
-  return fn(tx);
+  betPhase('idempotency');
+  try {
+    return await fn(tx);
+  } finally {
+    betPhase('endTx');
+  }
 });
 
 export const calculatePayout = (

@@ -1,3 +1,4 @@
+import { betPhase, waitForBetWallet } from '@/utils/bet-timing';
 import config from '@/config';
 import { randomUUID } from 'node:crypto';
 import prisma from '@/lib/prisma';
@@ -189,7 +190,7 @@ export async function refreshSeamlessMirrorBalance(
       where: { user_id, currency: { code: 'COIN', is_active: true } },
       select: { id: true, version: true },
     }) ?? await ensureWallet(user_id);
-    const balance = await SeamlessWalletClient.getRemoteBalance(app, external_user_id);
+    const balance = await waitForBetWallet(SeamlessWalletClient.getRemoteBalance(app, external_user_id));
     const written = await prisma.$executeRaw(Prisma.sql`
       WITH changed AS (
         UPDATE wallets SET balance = ${balance}, version = version + 1, updated_at = statement_timestamp()
@@ -220,7 +221,7 @@ const deliverCredit = async (row: TransferRow, apps: CreditApps = new Map()): Pr
     const app = await pending;
     if (!app) throw new Error(`Platform app ${row.platform_app_id} not found`);
 
-    const result = await SeamlessWalletClient.creditRemotePayout(
+    const result = await waitForBetWallet(SeamlessWalletClient.creditRemotePayout(
       app,
       {
         externalUserId: row.external_user_id,
@@ -231,7 +232,7 @@ const deliverCredit = async (row: TransferRow, apps: CreditApps = new Map()): Pr
         roundId: row.round_id ?? undefined,
       },
       { attempts: 1 },
-    );
+    ));
 
     await prisma.seamlessWalletTransfer.update({
       where: { id: row.id },
@@ -481,7 +482,7 @@ const resolvePendingDebit = async (
   // We never saw a 2xx: ask the host whether the debit actually landed.
   const app = await loadApp(row.platform_app_id);
   const lookup = app
-    ? await SeamlessWalletClient.checkRemoteTransaction(app, row.idempotency_key)
+    ? await waitForBetWallet(SeamlessWalletClient.checkRemoteTransaction(app, row.idempotency_key))
     : ({ status: 'UNKNOWN', error: 'platform app missing' } as const);
 
   if (lookup.status === 'FOUND') {
@@ -545,6 +546,7 @@ export async function markSeamlessDebitCompleted(idempotency_key: string): Promi
  * coins for this bet, the player gets them back immediately.
  */
 export async function compensateFailedSeamlessBet(bet_id: string): Promise<void> {
+  betPhase('compensation');
   try {
     const row = await prisma.seamlessWalletTransfer.findUnique({
       where: { idempotency_key: seamlessKeys.betDebit(bet_id) },
@@ -556,6 +558,8 @@ export async function compensateFailedSeamlessBet(bet_id: string): Promise<void>
   } catch (error) {
     // The reconciler retries; never mask the original bet error.
     logger.error('seamless_bet_compensation_failed', { bet_id, error });
+  } finally {
+    betPhase('response');
   }
 }
 

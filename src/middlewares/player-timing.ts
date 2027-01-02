@@ -1,3 +1,4 @@
+import { BetTiming, betTimingKey, collectBetTimings } from '@/utils/bet-timing';
 import type { RequestHandler } from 'express';
 import { collectTimings, recordRouteTiming } from '@/utils/player-latency';
 import { ERROR_CODES } from '@/errors/error-codes';
@@ -18,12 +19,18 @@ export const playerTiming: RequestHandler = (req, res, next) => {
   if (route && (req.method === 'GET' || req.method === 'POST')) {
     const start = performance.now();
     res.locals.playerStarted = start;
+    const bet = req.method === 'POST' && game?.[2] === 'bets' ? new BetTiming(game[1]!, start) : null;
     res.once('finish', () => {
       const code = res.statusCode === 429 ? 'RATE_LIMITED' : res.locals.playerErrorCode;
+      bet?.finish(res.statusCode, code);
       const reason = res.statusCode >= 400 && errorCodes.has(code) ? ':' + code : '';
       const key = route + ':' + Math.floor(res.statusCode / 100) + 'xx' + reason;
       recordRouteTiming(key, performance.now() - start);
     });
+    if (bet) {
+      res.once('close', () => bet.finish(0));
+      return bet.run(next);
+    }
   }
   next();
 };
@@ -31,9 +38,18 @@ export const playerTiming: RequestHandler = (req, res, next) => {
 export function startPlayerTimings(): NodeJS.Timeout {
   const timer = setInterval(() => {
     const routes = collectTimings();
-    if (!redisClient.isReady || !Object.keys(routes).length) return;
-    const summary = { version: 4, at: new Date().toISOString(), windowSeconds: 30, routes };
-    void redisClient.set(timingKey, JSON.stringify(summary), { EX: 90 }).catch(() => {});
+    const bets = collectBetTimings();
+    if (!redisClient.isReady) return;
+    const at = new Date().toISOString();
+    if (Object.keys(routes).length) {
+      const summary = { version: 4, at, windowSeconds: 30, routes };
+      void redisClient.set(timingKey, JSON.stringify(summary), { EX: 90 }).catch(() => {});
+    }
+    if (Object.keys(bets).length) {
+      const window = JSON.stringify({ version: 1, at, windowSeconds: 30, bets });
+      void redisClient.multi().lPush(betTimingKey, window).lTrim(betTimingKey, 0, 119)
+        .expire(betTimingKey, 3600).exec().catch(() => {});
+    }
   }, 30_000);
   timer.unref();
   return timer;

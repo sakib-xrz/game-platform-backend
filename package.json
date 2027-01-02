@@ -20,6 +20,7 @@
     "prisma:seed": "prisma db seed",
     "prisma:studio": "prisma studio",
     "prisma:harden": "prisma db execute --file prisma/hardening.sql",
+    "metrics:bets": "tsx src/scripts/bet-timing.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

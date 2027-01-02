@@ -1,3 +1,4 @@
+import { betPhase, preflightClosed, waitForBetWallet } from '@/utils/bet-timing';
 import httpStatus from 'http-status';
 import { randomUUID } from 'node:crypto';
 import prisma from '@/lib/prisma';
@@ -419,6 +420,7 @@ async function acquireRedisPlayerLock<T>(
   try {
     return await fn();
   } finally {
+    betPhase('response');
     if (held) {
       await redisClient
         .eval(RELEASE_LOCK_SCRIPT, { keys: [key], arguments: [token] })
@@ -435,6 +437,7 @@ export async function withPlayerBetLock<T>(
   userId: string,
   fn: () => Promise<T>,
 ): Promise<T> {
+  betPhase('requestLock');
   const previous = inProcessPlayerChains.get(userId) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
@@ -465,6 +468,7 @@ export async function withSeamlessBetLock<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   if (!prepaid) return fn();
+  betPhase('playerLock');
   const result = await runWithRedisPlayerLock(userId, fn);
   if (prepaid.mirrorCheck) scheduleMirrorCheck(userId, prepaid.mirrorCheck);
   return result;
@@ -490,6 +494,7 @@ export async function preDebitSeamlessBet(params: {
   idempotencyScope: string;
   clientRequestId: string;
 }): Promise<PrepaidSeamlessDebit | null> {
+  betPhase('preflight');
   const context = await getUserWalletContext(params.userId);
   if (context.userStatus === 'disabled' || context.platformApp?.status === 'disabled') {
     throw new AppError(
@@ -511,6 +516,8 @@ export async function preDebitSeamlessBet(params: {
   }
   type RoundCheck = {
     open: boolean | null;
+    open_status: boolean | null;
+    remaining_ms: number | null;
     min_bet: bigint;
     max_single_bet: bigint;
     max_round_bet: bigint;
@@ -519,6 +526,8 @@ export async function preDebitSeamlessBet(params: {
   };
   const checkRound = Prisma.sql`
     SELECT
+      game_round.status::text = 'betting_open' AS open_status,
+      (EXTRACT(EPOCH FROM (game_round.betting_ends_at - CURRENT_TIMESTAMP)) * 1000)::float8 AS remaining_ms,
       (game_round.status::text = 'betting_open'
         AND game_round.betting_ends_at > CURRENT_TIMESTAMP
           + make_interval(secs => ${SEAMLESS_BET_CLOSE_MARGIN_MS / 1000})) AS open,
@@ -586,11 +595,12 @@ export async function preDebitSeamlessBet(params: {
         txId: existingTransfer.host_tx_id ?? undefined,
       };
     }
-    const lookup = await SeamlessWalletClient.checkRemoteTransaction(
+    const lookup = await waitForBetWallet(SeamlessWalletClient.checkRemoteTransaction(
       context.platformApp,
       idempotencyKey,
-    );
+    ));
     if (lookup.status === 'FOUND') {
+      betPhase('confirmation');
       await markSeamlessDebitHostConfirmed(idempotencyKey, {});
       return { idempotencyKey };
     }
@@ -600,6 +610,7 @@ export async function preDebitSeamlessBet(params: {
   }
 
   if (!round?.open) {
+    preflightClosed(existingTransfer?.status != null, round?.open_status, round?.remaining_ms);
     throw new AppError(httpStatus.CONFLICT, 'Betting is closed for this round');
   }
   if (params.amount < round.min_bet || params.amount > round.max_single_bet) {
@@ -614,6 +625,7 @@ export async function preDebitSeamlessBet(params: {
     throw new AppError(httpStatus.BAD_REQUEST, 'Maximum round bet limit exceeded');
   }
 
+  betPhase('journal');
   await journalSeamlessDebit({
     idempotency_key: idempotencyKey,
     platform_app_id: context.platformApp.id,
@@ -628,13 +640,13 @@ export async function preDebitSeamlessBet(params: {
   let debitResult: { balanceAfter?: bigint; txId?: string };
   const hostStart = performance.now();
   try {
-    debitResult = await SeamlessWalletClient.debitRemoteBet(context.platformApp, {
+    debitResult = await waitForBetWallet(SeamlessWalletClient.debitRemoteBet(context.platformApp, {
       externalUserId: context.externalUserId,
       amount: params.amount,
       idempotencyKey,
       gameCode: params.gameCode,
       roundId: params.roundId,
-    });
+    }));
   } catch (error) {
     recordHostDebit('failure', performance.now() - hostStart);
     // 400 / 403 refusals (insufficient balance, locked wallet/diamonds, invalid user)
@@ -654,6 +666,7 @@ export async function preDebitSeamlessBet(params: {
   // A successful debit proves the host wallet is unlocked.
   recordHostBalanceLockState(params.userId, false);
   recordHostDebitLockState(params.userId, false);
+  betPhase('confirmation');
   await markSeamlessDebitHostConfirmed(idempotencyKey, debitResult);
   return { idempotencyKey, balanceAfter: debitResult.balanceAfter, txId: debitResult.txId };
 }
@@ -771,7 +784,7 @@ export async function processSeamlessBetDebit(
     // 2. Debit from 3rd-party host app
     let debitResult: { balanceAfter?: bigint; txId?: string };
     try {
-      debitResult = await SeamlessWalletClient.debitRemoteBet(
+      debitResult = await waitForBetWallet(SeamlessWalletClient.debitRemoteBet(
         context.platformApp,
         {
           externalUserId: context.externalUserId,
@@ -780,7 +793,7 @@ export async function processSeamlessBetDebit(
           gameCode: params.gameCode,
           roundId: params.roundId,
         },
-      );
+      ));
     } catch (error) {
       // 400 INSUFFICIENT_BALANCE / 403 WALLET_FROZEN are definitive refusals.
       // Anything else (timeout, 5xx) is ambiguous and stays pending for the
