@@ -1,3 +1,4 @@
+import { resultEndsAt } from '@/workers/round-timing';
 import httpStatus from 'http-status';
 import {
   GreedyRoundStatus,
@@ -387,9 +388,10 @@ const getSnapshot = async (user_id: string) => {
       : null;
   const result_ends_at =
     current_round?.result_reveal_at && public_current_config
-      ? new Date(
-          current_round.result_reveal_at.getTime() +
-            public_current_config.result_duration_ms,
+      ? resultEndsAt(
+          current_round.result_reveal_at,
+          current_result?.revealed_at,
+          public_current_config.result_duration_ms,
         )
       : null;
 

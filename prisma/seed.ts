@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { DEFAULT_ROUND_TIMING } from '../src/modules/game-admin/round-timing';
 import { PrismaPg } from '@prisma/adapter-pg';
 import {
   AdminRole,
@@ -182,10 +183,10 @@ const main = async (): Promise<void> => {
         game_id: game.id,
         version: (greedy_configs[0]?.version ?? 0) + 1,
         status: ConfigVersionStatus.draft,
-        betting_duration_ms: baseline_config?.betting_duration_ms ?? 15000,
-        lock_duration_ms: baseline_config?.lock_duration_ms ?? 1000,
-        drawing_duration_ms: baseline_config?.drawing_duration_ms ?? 4000,
-        result_duration_ms: baseline_config?.result_duration_ms ?? 3000,
+        betting_duration_ms: baseline_config?.betting_duration_ms ?? DEFAULT_ROUND_TIMING.betting_duration_ms,
+        lock_duration_ms: baseline_config?.lock_duration_ms ?? DEFAULT_ROUND_TIMING.lock_duration_ms,
+        drawing_duration_ms: baseline_config?.drawing_duration_ms ?? DEFAULT_ROUND_TIMING.drawing_duration_ms,
+        result_duration_ms: baseline_config?.result_duration_ms ?? DEFAULT_ROUND_TIMING.result_duration_ms,
         min_bet: baseline_config?.min_bet ?? 10n,
         max_single_bet: baseline_config?.max_single_bet ?? 10000n,
         max_round_bet: baseline_config?.max_round_bet ?? 50000n,
@@ -244,7 +245,8 @@ const main = async (): Promise<void> => {
   });
 
   let greedy_classic_config = await prisma.greedyClassicConfigVersion.findFirst({
-    where: { game_id: greedy_classic_game.id, version: 1 },
+    where: { game_id: greedy_classic_game.id, status: ConfigVersionStatus.published },
+    orderBy: { version: 'desc' },
     include: { options: true },
   });
 
@@ -254,10 +256,7 @@ const main = async (): Promise<void> => {
         game_id: greedy_classic_game.id,
         version: 1,
         status: ConfigVersionStatus.draft,
-        betting_duration_ms: 15000,
-        lock_duration_ms: 1000,
-        drawing_duration_ms: 4000,
-        result_duration_ms: 3000,
+        ...DEFAULT_ROUND_TIMING,
         min_bet: 10n,
         max_single_bet: 10000n,
         max_round_bet: 50000n,
@@ -367,9 +366,7 @@ const main = async (): Promise<void> => {
       active_config_version_id: greedy_classic_config.id,
       status: GreedyClassicRuntimeStatus.stopped,
     },
-    update: {
-      active_config_version_id: greedy_classic_config.id,
-    },
+    update: {},
   });
 
   const teen_patti_game = await prisma.game.upsert({
@@ -379,7 +376,8 @@ const main = async (): Promise<void> => {
   });
 
   let teen_patti_config = await prisma.teenPattiConfigVersion.findFirst({
-    where: { game_id: teen_patti_game.id, version: 1 },
+    where: { game_id: teen_patti_game.id, status: ConfigVersionStatus.published },
+    orderBy: { version: 'desc' },
     include: { options: true },
   });
 
@@ -389,10 +387,7 @@ const main = async (): Promise<void> => {
         game_id: teen_patti_game.id,
         version: 1,
         status: ConfigVersionStatus.draft,
-        betting_duration_ms: 15000,
-        lock_duration_ms: 1500,
-        drawing_duration_ms: 5500,
-        result_duration_ms: 5000,
+        ...DEFAULT_ROUND_TIMING,
         min_bet: 10n,
         max_single_bet: 10000n,
         max_round_bet: 50000n,
@@ -433,16 +428,6 @@ const main = async (): Promise<void> => {
       },
       include: { options: true },
     });
-  } else {
-    teen_patti_config = await prisma.teenPattiConfigVersion.update({
-      where: { id: teen_patti_config.id },
-      data: {
-        lock_duration_ms: 1500,
-        drawing_duration_ms: 5500,
-        result_duration_ms: 5000,
-      },
-      include: { options: true },
-    });
   }
 
   await prisma.teenPattiRuntimeState.upsert({
@@ -452,9 +437,7 @@ const main = async (): Promise<void> => {
       active_config_version_id: teen_patti_config.id,
       status: TeenPattiRuntimeStatus.stopped,
     },
-    update: {
-      active_config_version_id: teen_patti_config.id,
-    },
+    update: {},
   });
 
   const lucky_77_game = await prisma.game.upsert({
@@ -464,7 +447,8 @@ const main = async (): Promise<void> => {
   });
 
   let lucky_77_config = await prisma.lucky77ConfigVersion.findFirst({
-    where: { game_id: lucky_77_game.id, version: 1 },
+    where: { game_id: lucky_77_game.id, status: ConfigVersionStatus.published },
+    orderBy: { version: 'desc' },
     include: { options: true },
   });
 
@@ -474,10 +458,7 @@ const main = async (): Promise<void> => {
         game_id: lucky_77_game.id,
         version: 1,
         status: ConfigVersionStatus.draft,
-        betting_duration_ms: 15000,
-        lock_duration_ms: 1000,
-        drawing_duration_ms: 4000,
-        result_duration_ms: 3000,
+        ...DEFAULT_ROUND_TIMING,
         min_bet: 10n,
         max_single_bet: 10000n,
         max_round_bet: 50000n,
@@ -547,9 +528,7 @@ const main = async (): Promise<void> => {
       active_config_version_id: lucky_77_config.id,
       status: Lucky77RuntimeStatus.stopped,
     },
-    update: {
-      active_config_version_id: lucky_77_config.id,
-    },
+    update: {},
   });
 
   const upsertSeedAdmin = async (input: {

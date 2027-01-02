@@ -1,3 +1,4 @@
+import { timingChanged } from './round-timing';
 import httpStatus from 'http-status';
 import {
   AdminRole,
@@ -100,6 +101,10 @@ const updateDraft = async (config_id: string, payload: CreateGreedyClassicConfig
     if (!target) throw new AppError(httpStatus.NOT_FOUND, 'Config version not found');
     if (target.status !== ConfigVersionStatus.draft && target.status !== ConfigVersionStatus.published) {
       throw new AppError(httpStatus.CONFLICT, 'Only draft or published configs can be edited');
+    }
+
+    if (target.status === ConfigVersionStatus.published && timingChanged(target, payload)) {
+      throw new AppError(httpStatus.CONFLICT, 'Publish a new config version to change round timing');
     }
 
     const [referencedRound, referencedResult] = await Promise.all([

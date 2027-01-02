@@ -1,3 +1,4 @@
+import { lockElapsed, resultEndsAt } from './round-timing';
 import {
   GameStatus,
   Prisma,
@@ -381,12 +382,7 @@ const startDrawingAfterLock = async (round_id: string): Promise<boolean> => {
   );
   const database_now = database_now_rows[0]?.database_now;
   if (!database_now) throw new Error('Database time unavailable');
-  if (
-    database_now.getTime() <
-    round.locked_at.getTime() + round.config_version.lock_duration_ms
-  ) {
-    return false;
-  }
+  if (!lockElapsed(round.locked_at, round.config_version.lock_duration_ms, database_now)) return false;
 
   // New rounds are predealt atomically when opened so their first card can be
   // shown during betting. The fallback only recovers a legacy in-flight round
@@ -505,6 +501,7 @@ const startDrawing = async (round_id: string): Promise<boolean> => {
   );
   const database_now = database_now_rows[0]?.database_now;
   if (!database_now) throw new Error('Database time unavailable');
+  if (!lockElapsed(round.locked_at, round.config_version.lock_duration_ms, database_now)) return false;
   const drawing_started_at = database_now;
   const result_reveal_at = new Date(
     drawing_started_at.getTime() + round.config_version.drawing_duration_ms,
@@ -982,14 +979,14 @@ const settleRoundBatch = async (round_id: string): Promise<void> => {
 const closeSettledRound = async (round_id: string): Promise<void> => {
   const round = await prisma.teenPattiRound.findUnique({
     where: { id: round_id },
-    include: { config_version: true },
+    include: { config_version: true, result: { select: { revealed_at: true } } },
   });
   if (!round || round.status !== TeenPattiRoundStatus.settled || !round.result_reveal_at) return;
-  const close_at =
-    round.result_reveal_at.getTime() +
-    effectiveTeenPattiResultDurationMs(
-      round.config_version.result_duration_ms,
-    );
+  const close_at = resultEndsAt(
+    round.result_reveal_at,
+    round.result?.revealed_at,
+    effectiveTeenPattiResultDurationMs(round.config_version.result_duration_ms),
+  ).getTime();
   const database_now_rows = await prisma.$queryRaw<Array<{ database_now: Date }>>(
     Prisma.sql`SELECT CURRENT_TIMESTAMP AS database_now`,
   );

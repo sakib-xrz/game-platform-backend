@@ -291,6 +291,12 @@ const requestPublishConfig = async (config_id: string, context: AdminAuditContex
     // Super admins publish immediately; everyone else needs a second admin.
     if (isGameApprovalExempt(context.actor_role)) {
       const now = new Date();
+      // The DB requires draft -> review_pending -> published even for
+      // immediate publication. Keep both transitions in this transaction.
+      await tx.greedyConfigVersion.update({
+        where: { id: target.id, status: ConfigVersionStatus.draft },
+        data: { status: ConfigVersionStatus.review_pending },
+      });
       await tx.greedyConfigVersion.updateMany({ where: { game_id: game.id, status: ConfigVersionStatus.published }, data: { status: ConfigVersionStatus.retired, retired_at: now } });
       await tx.greedyConfigVersion.update({ where: { id: target.id }, data: { status: ConfigVersionStatus.published, published_at: now } });
       await tx.greedyRuntimeState.update({ where: { game_id: game.id }, data: { active_config_version_id: target.id, revision: { increment: 1 } } });

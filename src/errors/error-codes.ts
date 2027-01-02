@@ -156,7 +156,7 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
   [/is not accepting bets$/, 'GAME_NOT_ACCEPTING_BETS'],
   [/^The game can only be disabled when no round is active$/, 'GAME_ROUND_ACTIVE'],
   [/^Config version not found$/, 'CONFIG_NOT_FOUND'],
-  [/^(Only draft or published configs can be edited|Only draft configs can be edited|Only draft configs can be submitted for approval|A config referenced by a round cannot be edited|Option codes cannot be changed on a config referenced by rounds|Option .+ not found)$/, 'CONFIG_LOCKED'],
+  [/^(Publish a new config version to change round timing|Only draft or published configs can be edited|Only draft configs can be edited|Only draft configs can be submitted for approval|A config referenced by a round cannot be edited|Option codes cannot be changed on a config referenced by rounds|Option .+ not found)$/, 'CONFIG_LOCKED'],
   [/(config cannot be published:|^Config must contain|failed the expected-payout safety check$)/, 'CONFIG_INVALID'],
 
   [/^Round not found$/, 'ROUND_NOT_FOUND'],
