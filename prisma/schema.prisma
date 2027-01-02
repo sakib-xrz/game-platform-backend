@@ -1667,6 +1667,15 @@ enum GameBotStatus {
   @@map("game_bot_status")
 }
 
+// Immutable slots keep round aliases reproducible after cache refresh and restart.
+model GameBotName {
+  slot        Int      @id
+  name        String   @unique @db.VarChar(64)
+  imported_at DateTime @default(now())
+
+  @@map("game_bot_names")
+}
+
 model GameBot {
   id           String        @id @default(cuid())
   display_name String

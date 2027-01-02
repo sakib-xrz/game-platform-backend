@@ -1,3 +1,4 @@
+import { roundNames } from './round-names';
 import { GameBotStatus } from '@/generated/prisma/client';
 import prisma from '@/lib/prisma';
 import { redisClient } from '@/infrastructure/redis/redis.client';
@@ -14,6 +15,13 @@ type BotRecord = {
   game_code: string;
 };
 
+let chooseName = roundNames([]);
+
+// Names are immutable after import. Never load them in the bet transaction.
+export const warmBotNames = async () => {
+  chooseName = roundNames(await prisma.gameBotName.findMany({ orderBy: { slot: 'asc' } }));
+};
+
 let memory_loaded_at = 0;
 // Build the lookups once per refresh. The public identity functions only
 // read them; repeatedly rebuilding two full maps on every tap is unnecessary.
@@ -21,7 +29,7 @@ function indexBots(records: BotRecord[]) {
   return {
     ids: new Set(records.map((bot) => bot.id)),
     profiles: new Map(records.map((bot) => [
-      bot.id, { display_name: bot.display_name, avatar_url: bot.avatar_url },
+      bot.id, bot,
     ])),
     records,
   };
@@ -67,7 +75,7 @@ const loadActiveBots = async () => {
       const profile_entries = Object.fromEntries(
         bots.map((bot) => [
           bot.id,
-          JSON.stringify({ display_name: bot.display_name, avatar_url: bot.avatar_url }),
+          JSON.stringify(publicIdentity(bot.id, bot)),
         ]),
       );
       await redisClient.hSet(BOT_PROFILE_CACHE_KEY, profile_entries);
@@ -109,44 +117,31 @@ export type GamePublicIdentity = {
   avatar_url: string | null;
 };
 
+function publicIdentity(
+  userId: string, bot?: BotRecord, roundId?: string, firstBet?: Date,
+): GamePublicIdentity {
+  if (!bot) return { display_name: `Player ${userId.slice(-6)}`, avatar_url: null };
+  const name = roundId && chooseName(roundId, bot.persona_seed, firstBet);
+  return { display_name: '[BOT] ' + (name || bot.display_name), avatar_url: bot.avatar_url };
+}
+
 export const resolveGameIdentity = async (user_id: string): Promise<GamePublicIdentity> => {
   const { profiles } = await loadActiveBots();
-  const bot = profiles.get(user_id);
-  if (bot) {
-    return { display_name: bot.display_name, avatar_url: bot.avatar_url };
-  }
-  return {
-    display_name: `Player ${user_id.slice(-6)}`,
-    avatar_url: null,
-  };
+  return publicIdentity(user_id, profiles.get(user_id));
 };
 
 export const resolveGameIdentities = async (
-  user_ids: string[],
+  user_ids: string[], roundId?: string,
 ): Promise<Map<string, GamePublicIdentity>> => {
-  const unique_ids = [...new Set(user_ids)];
   const { profiles } = await loadActiveBots();
-  return new Map(
-    unique_ids.map((user_id) => {
-      const bot = profiles.get(user_id);
-      if (bot) {
-        return [user_id, { display_name: bot.display_name, avatar_url: bot.avatar_url }];
-      }
-      return [user_id, { display_name: `Player ${user_id.slice(-6)}`, avatar_url: null }];
-    }),
-  );
+  return new Map([...new Set(user_ids)].map(user_id =>
+    [user_id, publicIdentity(user_id, profiles.get(user_id), roundId)],
+  ));
 };
 
-export const resolveGameIdentitySync = (user_id: string): GamePublicIdentity => {
-  const bot = memory.profiles.get(user_id);
-  if (bot) {
-    return { display_name: bot.display_name, avatar_url: bot.avatar_url };
-  }
-  return {
-    display_name: `Player ${user_id.slice(-6)}`,
-    avatar_url: null,
-  };
-};
+export const resolveGameIdentitySync = (
+  user_id: string, roundId?: string, firstBet?: Date,
+): GamePublicIdentity => publicIdentity(user_id, memory.profiles.get(user_id), roundId, firstBet);
 
 export const attachUserId = (
   user_id: string,

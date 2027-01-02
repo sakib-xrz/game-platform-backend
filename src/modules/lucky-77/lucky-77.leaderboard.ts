@@ -63,6 +63,8 @@ export const getLucky77TopWinnersByRound = async (
         aggregates_by_round.get(target.round_id) ?? [],
         target.payout_numerator,
         target.payout_denominator,
+        3,
+        target.round_id,
       ),
     );
   }

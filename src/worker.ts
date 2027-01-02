@@ -24,7 +24,7 @@ import {
 } from '@/workers/greedy-classic-round.worker';
 import { runBotOrchestratorTick } from '@/modules/game-bot/bot-orchestrator';
 import { announcePlanWorker } from '@/modules/game-bot/outcome-plan-worker';
-import { refreshBotIdentityCache } from '@/modules/game-bot/bot-identity';
+import { refreshBotIdentityCache, warmBotNames } from '@/modules/game-bot/bot-identity';
 import { runSeamlessTransferTick } from '@/modules/platform-integration/seamless-transfer.services';
 import { runAnalyticsRollupTick } from '@/modules/analytics/analytics.rollup';
 import { logger } from '@/utils/logger';
@@ -122,7 +122,7 @@ const main = async (): Promise<void> => {
 
   await connectRedis();
   // Warm bot identity cache before any settlement so isBotUserIdSync is reliable.
-  await refreshBotIdentityCache();
+  await Promise.all([warmBotNames(), refreshBotIdentityCache()]);
   await recoverGreedyRuntime();
   await recoverTeenPattiRuntime();
   await recoverLucky77Runtime();

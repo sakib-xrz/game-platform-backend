@@ -20,6 +20,7 @@ export const rankTeenPattiWinnerAggregates = (
   aggregates: GreedyWinnerAggregateInput[],
   limit = 3,
   payout_bps: number = TEEN_PATTI_DEFAULT_WINNER_PAYOUT_BPS,
+  roundId?: string,
 ): TeenPattiTopWinner[] =>
   aggregates
     .map((aggregate): GreedyWinnerRanking => ({
@@ -29,7 +30,7 @@ export const rankTeenPattiWinnerAggregates = (
     .sort(compareGreedyWinnerRankings)
     .slice(0, Math.max(0, limit))
     .map((winner, index) => {
-      const identity = resolveGameIdentitySync(winner.user_id);
+      const identity = resolveGameIdentitySync(winner.user_id, roundId, winner.first_bet_at);
       return {
         rank: index + 1,
         user_id: winner.user_id,
@@ -110,6 +111,7 @@ export const getTeenPattiTopWinnersByRound = async (
         aggregates_by_round.get(target.round_id) ?? [],
         3,
         payout_bps_by_round.get(target.round_id) ?? TEEN_PATTI_DEFAULT_WINNER_PAYOUT_BPS,
+        target.round_id,
       ),
     );
   }

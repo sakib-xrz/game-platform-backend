@@ -79,7 +79,7 @@ describe('bot-identity', () => {
     expect(isBotUserIdSync('gbot-greedy-01-aarav')).toBe(true);
     expect(isBotUserIdSync('human-player')).toBe(false);
     expect(resolveGameIdentitySync('gbot-greedy-01-aarav')).toEqual({
-      display_name: 'Aarav',
+      display_name: '[BOT] Aarav',
       avatar_url: null,
     });
   });

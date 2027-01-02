@@ -1,3 +1,4 @@
+import { refreshBotIdentityCache, warmBotNames } from '@/modules/game-bot/bot-identity';
 import http from 'http';
 import app from '@/app';
 import config from '@/config';
@@ -17,6 +18,7 @@ let shutting_down = false;
 const start = async (): Promise<void> => {
   await prisma.$connect();
   await connectRedis();
+  await Promise.all([warmBotNames(), refreshBotIdentityCache()]);
 
   const http_server = http.createServer(app);
   const io = initializeSocket(http_server);

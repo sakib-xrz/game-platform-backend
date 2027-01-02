@@ -185,6 +185,7 @@ export const rankLucky77WinnerAggregates = (
   payout_numerator: bigint,
   payout_denominator: bigint,
   limit = 3,
+  roundId?: string,
 ): Lucky77TopWinner[] =>
   aggregates
     .map((aggregate): Lucky77WinnerRanking => ({
@@ -198,7 +199,7 @@ export const rankLucky77WinnerAggregates = (
     .sort(compareLucky77WinnerRankings)
     .slice(0, Math.max(0, limit))
     .map((winner, index) => {
-      const identity = resolveGameIdentitySync(winner.user_id);
+      const identity = resolveGameIdentitySync(winner.user_id, roundId, winner.first_bet_at);
       return {
         rank: index + 1,
         user_id: winner.user_id,

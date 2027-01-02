@@ -280,7 +280,7 @@ const getSnapshot = async (user_id: string) => {
                 ? 1
                 : 0;
           });
-        const identities = await resolveGameIdentities(groups.map((group) => group.user_id));
+        const identities = await resolveGameIdentities(groups.map((group) => group.user_id), current_round.id);
         return groups.map((group) => ({
           round_id: group.round_id,
           option_id: group.option_version_id,
@@ -669,7 +669,7 @@ const placeBetTransaction = async (
         player_count: totals.player_count,
         round_bet_count: totals.round_bet_count,
       },
-      attachUserId(user_id, resolveGameIdentitySync(user_id)),
+      attachUserId(user_id, resolveGameIdentitySync(user_id, barrier.id)),
     );
 
     await finishBet(tx, idempotency_rows[0]!.id, toJsonSafe(response) as Prisma.InputJsonValue, [

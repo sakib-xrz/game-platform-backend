@@ -180,6 +180,7 @@ export const rankSpecialTopWinners = (
   aggregates: readonly SpecialWinnerAggregate[],
   winners: readonly WinningOptionPayout[],
   limit = 3,
+  roundId?: string,
 ): GreedyTopWinner[] => {
   const winner_by_option = new Map(winners.map((item) => [item.option_id, item]));
   const users = new Map<string, { user_id: string; winning_stake: bigint; bet_count: number; first_bet_at: Date; total_payout: bigint }>();
@@ -201,7 +202,7 @@ export const rankSpecialTopWinners = (
     .sort(compareGreedyWinnerRankings)
     .slice(0, Math.max(0, limit))
     .map((winner, index) => {
-      const identity = resolveGameIdentitySync(winner.user_id);
+      const identity = resolveGameIdentitySync(winner.user_id, roundId, winner.first_bet_at);
       return {
         rank: index + 1,
         user_id: winner.user_id,
