@@ -56,16 +56,6 @@ function activeWalletFilter(user_id: string) {
   return { user_id, currency: { code: DEFAULT_CURRENCY_CODE, is_active: true } };
 }
 
-// A confirmed host debit only needs the local ID and previous balance.
-// Avoid fetching the currency relation a second time inside the round lock.
-export async function walletForDebit(user_id: string, tx: Prisma.TransactionClient) {
-  const existing = await tx.wallet.findFirst({
-    where: activeWalletFilter(user_id),
-    select: { id: true, balance: true },
-  });
-  return existing ?? initializeWallet(user_id, tx);
-}
-
 const initializeWallet = async (user_id: string, tx: Prisma.TransactionClient) => {
   // The cold path is one atomic statement. A Prisma currency lookup + create +
   // relation fetch adds three remote-database round trips to a player's first

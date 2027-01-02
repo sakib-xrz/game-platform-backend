@@ -169,6 +169,7 @@ const MESSAGE_RULES: Array<[RegExp, ErrorCode]> = [
   [/^Bet must be between /, 'BET_AMOUNT_OUT_OF_RANGE'],
   // Explicitly retain the existing HTTP 400 code for this admin-only error.
   [/^Bots do not have player profit limits$/, 'BAD_REQUEST'],
+  [/^No matching confirmed wallet debit$/, 'CONFLICT'],
   [/^Maximum round bet limit exceeded$/, 'BET_ROUND_LIMIT'],
   [/^Wallet balance changed; retry the (bet|adjustment)$/, 'WALLET_BUSY_RETRY'],
   [/^Insufficient wallet balance/, 'INSUFFICIENT_BALANCE'],

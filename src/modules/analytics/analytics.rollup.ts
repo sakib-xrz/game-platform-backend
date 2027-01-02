@@ -164,8 +164,11 @@ export const runAnalyticsRollup = async (budget_ms = 10_000): Promise<number> =>
     watermark = created.watermark;
   }
 
+  // Fix the upper bound for this tick. Moving it after each transaction
+  // creates thousands of tiny windows while a caught-up worker chases now.
+  // The next scheduled tick starts at the exact committed watermark.
+  const cutoff_limit = started - SETTLE_LAG_MS;
   while (Date.now() - started < budget_ms) {
-    const cutoff_limit = Date.now() - SETTLE_LAG_MS;
     const from: Date = watermark;
     if (from.getTime() >= cutoff_limit) break;
     const to: Date = new Date(Math.min(cutoff_limit, from.getTime() + MAX_WINDOW_MS));

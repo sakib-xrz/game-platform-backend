@@ -1,3 +1,4 @@
+import { finishBet } from '@/modules/greedy/bet-writes';
 import httpStatus from 'http-status';
 import {
   IdempotencyStatus,
@@ -20,11 +21,11 @@ import {
 import { processSeamlessBetDebit,
   preDebitSeamlessBet,
   withSeamlessBetLock,
+  withPlayerBetLock,
   type PrepaidSeamlessDebit,
 } from '@/modules/platform-integration/seamless-wallet.services';
 import {
   compensateFailedSeamlessBet,
-  markSeamlessBetCommitted,
 } from '@/modules/platform-integration/seamless-transfer.services';
 import {
   attachUserId,
@@ -37,7 +38,7 @@ import {
 import { getPagination } from '@/utils/pagination';
 import { sha256 } from '@/utils/hash';
 import { toJsonSafe } from '@/utils/json-safe';
-import { withSerializableRetry } from '@/modules/greedy/greedy.utils';
+import { withBetTransaction } from '@/modules/greedy/greedy.utils';
 import {
   TEEN_PATTI_CURRENCY_CODE,
   TEEN_PATTI_GAME_CODE,
@@ -392,7 +393,7 @@ const getSnapshot = async (user_id: string) => {
 const placeBetTransaction = async (
   user_id: string,
   payload: PlaceBetBody,
-  // Generated once per request, OUTSIDE the serializable retry loop: the
+  // Generated once per request, OUTSIDE the transaction retry loop: the
   // host-wallet debit idempotencyKey is derived from it, so a retried
   // transaction re-sends the same key instead of debiting the player again.
   bet_id: string = randomUUID(),
@@ -402,9 +403,9 @@ const placeBetTransaction = async (
   const amount = BigInt(payload.amount);
   const req_hash = requestHash(payload);
 
-  return withSerializableRetry(async (tx) => {
+  return withBetTransaction(user_id, async (tx) => {
     const idempotency_rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      INSERT INTO idempotency_records (
+      /* bet-write */ INSERT INTO idempotency_records (
         id,
         user_id,
         scope,
@@ -486,7 +487,7 @@ const placeBetTransaction = async (
         runtime.current_round_id AS runtime_round_id,
         game_round.status::text AS status,
         game_round.betting_ends_at,
-        CURRENT_TIMESTAMP AS server_now,
+        statement_timestamp() AS server_now,
         betting_option.id AS option_id,
         enabled_chip.amount AS enabled_chip_amount,
         config.min_bet,
@@ -602,6 +603,21 @@ const placeBetTransaction = async (
         wallet_debit_ledger_id: ledger_id,
       },
     });
+    const response: BetResponse = {
+      bet_id: bet.id,
+      round_id: barrier.id,
+      option_id: barrier.option_id,
+      amount: amount.toString(),
+      client_request_id: payload.client_request_id,
+      wallet_balance: bot_bet ? '0' : debited_wallet!.balance_after.toString(),
+      wallet_version: bot_bet ? 0 : debited_wallet!.version,
+      accepted_at: bet.accepted_at.toISOString(),
+    };
+
+    // The public count is a round-wide watermark. Serialize only its
+    // calculation and publication, after the wallet and bet writes. A separate
+    // statement after acquiring the lock sees the preceding committed count.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(7102, hashtext(${barrier.id}))`;
     // This transaction sees its own insert. Compute the identical public
     // counters in a single round scan, including bots as before. PostgreSQL
     // returns SUM(bigint) as numeric, so carry it losslessly through text.
@@ -633,16 +649,6 @@ const placeBetTransaction = async (
       throw new Error('Accepted Teen Patti bet aggregate is unavailable');
     }
 
-    const response: BetResponse = {
-      bet_id: bet.id,
-      round_id: barrier.id,
-      option_id: barrier.option_id,
-      amount: amount.toString(),
-      client_request_id: payload.client_request_id,
-      wallet_balance: bot_bet ? '0' : debited_wallet!.balance_after.toString(),
-      wallet_version: bot_bet ? 0 : debited_wallet!.version,
-      accepted_at: bet.accepted_at.toISOString(),
-    };
     const public_bet_event = buildTeenPattiBetPlacedPayload(
       {
         id: bet.id,
@@ -661,55 +667,37 @@ const placeBetTransaction = async (
       attachUserId(user_id, resolveGameIdentitySync(user_id)),
     );
 
-    await tx.idempotencyRecord.update({
-      select: { id: true },
-      where: {
-        user_id_scope_idempotency_key: {
-          user_id,
-          scope: TEEN_PATTI_IDEMPOTENCY_SCOPE,
-          idempotency_key: payload.client_request_id,
-        },
+    await finishBet(tx, idempotency_rows[0]!.id, toJsonSafe(response) as Prisma.InputJsonValue, [
+      {
+        aggregate_type: 'teen_patti_bet',
+        aggregate_id: bet.id,
+        event_type: 'teen_patti.bet.accepted',
+        socket_room: `user:${user_id}`,
+        payload: toJsonSafe(response) as Prisma.InputJsonValue,
       },
-      data: {
-        status: IdempotencyStatus.completed,
-        http_status: httpStatus.CREATED,
-        response_body: toJsonSafe(response) as Prisma.InputJsonValue,
+      {
+        aggregate_type: 'teen_patti_bet',
+        aggregate_id: bet.id,
+        event_type: 'teen_patti.bet.placed',
+        socket_room: TEEN_PATTI_SOCKET_ROOM,
+        payload: toJsonSafe(public_bet_event) as Prisma.InputJsonValue,
       },
-    });
-
-    await tx.outboxEvent.createMany({
-      data: [
-        {
-          aggregate_type: 'teen_patti_bet',
-          aggregate_id: bet.id,
-          event_type: 'teen_patti.bet.accepted',
-          socket_room: `user:${user_id}`,
-          payload: toJsonSafe(response) as Prisma.InputJsonValue,
-        },
-        {
-          aggregate_type: 'teen_patti_bet',
-          aggregate_id: bet.id,
-          event_type: 'teen_patti.bet.placed',
-          socket_room: TEEN_PATTI_SOCKET_ROOM,
-          payload: toJsonSafe(public_bet_event) as Prisma.InputJsonValue,
-        },
-        ...(bot_bet || !debited_wallet
-          ? []
-          : [{
-              aggregate_type: 'wallet',
-              aggregate_id: debited_wallet.id,
-              event_type: 'wallet.balance.updated',
-              socket_room: `user:${user_id}`,
-              payload: {
-                wallet_id: debited_wallet.id,
-                balance: debited_wallet.balance_after.toString(),
-                wallet_version: debited_wallet.version,
-                reason: 'teen_patti_bet',
-                round_id: barrier.id,
-              } satisfies WalletBalanceUpdatedPayload,
-            }]),
-      ],
-    });
+      ...(bot_bet || !debited_wallet
+        ? []
+        : [{
+            aggregate_type: 'wallet',
+            aggregate_id: debited_wallet.id,
+            event_type: 'wallet.balance.updated',
+            socket_room: `user:${user_id}`,
+            payload: {
+              wallet_id: debited_wallet.id,
+              balance: debited_wallet.balance_after.toString(),
+              wallet_version: debited_wallet.version,
+              reason: 'teen_patti_bet',
+              round_id: barrier.id,
+            } satisfies WalletBalanceUpdatedPayload,
+          }]),
+    ]);
 
     return response;
   });
@@ -719,6 +707,14 @@ const placeBet = async (user_id: string, payload: PlaceBetBody) => {
   if (await isBotUserId(user_id)) {
     return placeBetTransaction(user_id, payload);
   }
+  // A retry can arrive while the first host debit is still in flight.
+  // Wait before preflight so it can see the completed idempotency record.
+  // Distinct taps keep their own keys and can contact the host concurrently.
+  const requestKey = sha256(JSON.stringify([TEEN_PATTI_IDEMPOTENCY_SCOPE, user_id, payload.client_request_id]));
+  return withPlayerBetLock('request:' + requestKey, () => placePlayerBet(user_id, payload));
+};
+
+const placePlayerBet = async (user_id: string, payload: PlaceBetBody) => {
   const bet_id = randomUUID();
   try {
     // Seamless players: take the host debit before the transaction so no
@@ -740,9 +736,7 @@ const placeBet = async (user_id: string, payload: PlaceBetBody) => {
         placeBetTransaction(user_id, payload, bet_id, prepaid),
       ),
     );
-    if (response.bet_id === bet_id) {
-      await markSeamlessBetCommitted(bet_id);
-    } else {
+    if (response.bet_id !== bet_id) {
       // Answered from an earlier identical request: this attempt's debit
       // (if any) belongs to no bet and must be given back.
       await compensateFailedSeamlessBet(bet_id);

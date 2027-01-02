@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import prisma from '@/lib/prisma';
 import { Prisma, WalletLedgerType } from '@/generated/prisma/client';
 import AppError from '@/errors/app-error';
-import { ensureWallet, walletForDebit } from '@/modules/wallet/wallet.services';
+import { ensureWallet, WalletInitializationRequiredError } from '@/modules/wallet/wallet.services';
 import { recordHostDebit, recordRouteTiming } from '@/utils/player-latency';
 import { redisClient } from '@/infrastructure/redis/redis.client';
 import { logger } from '@/utils/logger';
@@ -661,48 +661,58 @@ export async function preDebitSeamlessBet(params: {
 /** Mirror an already-confirmed host debit into the local wallet + ledger. */
 async function recordSeamlessDebitLocally(
   tx: Prisma.TransactionClient,
-  params: { userId: string; amount: bigint; betId: string; gameId: string; gameCode: string; clientRequestId: string },
+  params: { userId: string; amount: bigint; betId: string; gameId: string; gameCode: string; roundId: string; clientRequestId: string },
   host_app_name: string,
   debit: { balanceAfter?: bigint; txId?: string },
 ) {
-  const wallet = await walletForDebit(params.userId, tx);
-  const balanceBefore = wallet.balance;
-  const balanceAfter =
-    debit.balanceAfter !== undefined
-      ? debit.balanceAfter
-      : balanceBefore >= params.amount
-        ? balanceBefore - params.amount
-        : 0n;
-
-  const updated = await tx.wallet.update({
-    select: { version: true },
-    where: { id: wallet.id },
-    data: { balance: balanceAfter, version: { increment: 1 } },
+  const ledgerId = randomUUID();
+  const metadata = JSON.stringify({
+    seamless: true, external_tx_id: debit.txId, host_app: host_app_name,
   });
-
-  const ledger = await tx.walletLedger.create({
-    select: { id: true },
-    data: {
-      wallet_id: wallet.id,
-      user_id: params.userId,
-      game_id: params.gameId,
-      type: WalletLedgerType.bet_debit,
-      amount: -params.amount,
-      balance_before: balanceBefore,
-      balance_after: balanceAfter,
-      reference_type: `${params.gameCode}_bet`,
-      reference_id: params.betId,
-      idempotency_key: params.clientRequestId,
-      metadata: { seamless: true, external_tx_id: debit.txId, host_app: host_app_name },
-    },
-  });
-
+  // The journal and host confirmation are durable before this transaction.
+  // Only a matching confirmed debit can fund a bet. Commit its completion,
+  // the mirror and its ledger entry with the bet, or roll back all four.
+  const [row] = await tx.$queryRaw<Array<{
+    wallet_id: string; balance_before: bigint; balance_after: bigint; version: number;
+  }>>(Prisma.sql`
+    /* bet-write */ WITH confirmed AS (
+      UPDATE seamless_wallet_transfers
+         SET status = 'completed', completed_at = statement_timestamp(), updated_at = statement_timestamp()
+       WHERE idempotency_key = ${seamlessKeys.betDebit(params.betId)}
+         AND direction = 'debit' AND status = 'pending' AND host_confirmed_at IS NOT NULL
+         AND reference_id = ${params.betId} AND user_id = ${params.userId}
+         AND amount = ${params.amount} AND game_code = ${params.gameCode}
+         AND round_id = ${params.roundId}
+       RETURNING user_id
+    ), locked AS (
+      SELECT w.id, w.balance FROM wallets w
+      JOIN currencies c ON c.id = w.currency_id
+      JOIN confirmed d ON d.user_id = w.user_id
+      WHERE c.code = 'COIN' AND c.is_active
+      FOR UPDATE OF w
+    ), changed AS (
+      UPDATE wallets w SET
+        balance = COALESCE(${debit.balanceAfter ?? null}::bigint,
+                           GREATEST(0::bigint, locked.balance - ${params.amount})),
+        version = w.version + 1, updated_at = statement_timestamp()
+      FROM locked WHERE w.id = locked.id
+      RETURNING w.id, locked.balance AS balance_before, w.balance AS balance_after, w.version
+    ), ledger AS (
+      INSERT INTO wallet_ledger (id, wallet_id, user_id, game_id, type, amount,
+        balance_before, balance_after, reference_type, reference_id, idempotency_key, metadata)
+      SELECT ${ledgerId}, id, ${params.userId}, ${params.gameId}, 'bet_debit', ${-params.amount},
+             balance_before, balance_after, ${params.gameCode + '_bet'}, ${params.betId},
+             ${params.clientRequestId}, ${metadata}::jsonb
+      FROM changed RETURNING wallet_id
+    )
+    SELECT ledger.wallet_id, changed.balance_before, changed.balance_after, changed.version
+    FROM confirmed LEFT JOIN changed ON TRUE LEFT JOIN ledger ON ledger.wallet_id = changed.id
+  `);
+  if (!row) throw new AppError(httpStatus.CONFLICT, 'No matching confirmed wallet debit');
+  if (!row.wallet_id) throw new WalletInitializationRequiredError();
   return {
-    walletId: wallet.id,
-    balanceBefore,
-    balanceAfter,
-    version: updated.version,
-    ledgerId: ledger.id,
+    walletId: row.wallet_id, balanceBefore: row.balance_before, balanceAfter: row.balance_after,
+    version: row.version, ledgerId,
   };
 }
 
@@ -792,7 +802,11 @@ export async function processSeamlessBetDebit(
     return recordSeamlessDebitLocally(tx, params, context.platformApp.app_name, debitResult);
   }
 
-  // Local wallet debit
+  // A host-funded request must never fall through to a second local
+  // charge after a wallet configuration change.
+  if (params.prepaid) throw new AppError(httpStatus.CONFLICT, 'No matching confirmed wallet debit');
+
+  const ledgerId = randomUUID();
   const walletRows = await tx.$queryRaw<
     Array<{
       id: string;
@@ -801,22 +815,32 @@ export async function processSeamlessBetDebit(
       version: number;
     }>
   >(Prisma.sql`
-    UPDATE wallets AS wallet
-    SET
-      balance = wallet.balance - ${params.amount},
-      version = wallet.version + 1,
-      updated_at = CURRENT_TIMESTAMP
-    FROM currencies AS currency
-    WHERE wallet.user_id = ${params.userId}
-      AND wallet.currency_id = currency.id
-      AND currency.code = 'COIN'
-      AND currency.is_active = TRUE
-      AND wallet.balance >= ${params.amount}
-    RETURNING
-      wallet.id,
-      wallet.balance + ${params.amount} AS balance_before,
-      wallet.balance AS balance_after,
-      wallet.version
+    /* bet-write */ WITH changed AS (
+      UPDATE wallets AS wallet
+      SET
+        balance = wallet.balance - ${params.amount},
+        version = wallet.version + 1,
+        updated_at = CURRENT_TIMESTAMP
+      FROM currencies AS currency
+      WHERE wallet.user_id = ${params.userId}
+        AND wallet.currency_id = currency.id
+        AND currency.code = 'COIN'
+        AND currency.is_active = TRUE
+        AND wallet.balance >= ${params.amount}
+      RETURNING
+        wallet.id,
+        wallet.balance + ${params.amount} AS balance_before,
+        wallet.balance AS balance_after,
+        wallet.version
+    ), ledger AS (
+      INSERT INTO wallet_ledger (id, wallet_id, user_id, game_id, type, amount,
+        balance_before, balance_after, reference_type, reference_id, idempotency_key)
+      SELECT ${ledgerId}, id, ${params.userId}, ${params.gameId}, 'bet_debit', ${-params.amount},
+             balance_before, balance_after, ${params.gameCode + '_bet'}, ${params.betId},
+             ${params.clientRequestId}
+      FROM changed RETURNING wallet_id
+    )
+    SELECT changed.* FROM changed JOIN ledger ON ledger.wallet_id = changed.id
   `);
 
   const debitedWallet = walletRows[0];
@@ -840,27 +864,12 @@ export async function processSeamlessBetDebit(
     throw new AppError(httpStatus.BAD_REQUEST, 'Insufficient wallet balance');
   }
 
-  const ledger = await tx.walletLedger.create({
-    data: {
-      wallet_id: debitedWallet.id,
-      user_id: params.userId,
-      game_id: params.gameId,
-      type: WalletLedgerType.bet_debit,
-      amount: -params.amount,
-      balance_before: debitedWallet.balance_before,
-      balance_after: debitedWallet.balance_after,
-      reference_type: `${params.gameCode}_bet`,
-      reference_id: params.betId,
-      idempotency_key: params.clientRequestId,
-    },
-  });
-
   return {
     walletId: debitedWallet.id,
     balanceBefore: debitedWallet.balance_before,
     balanceAfter: debitedWallet.balance_after,
     version: debitedWallet.version,
-    ledgerId: ledger.id,
+    ledgerId,
   };
 }
 

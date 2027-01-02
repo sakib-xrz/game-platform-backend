@@ -56,7 +56,7 @@ vi.mock('@/modules/platform-integration/seamless-wallet.services', () => ({
 }));
 
 const { resolvePlayerIdentity } = await import('@/middlewares/player-context');
-const { clearPlayerTokenCache } = await import(
+const { clearPlayerTokenCache, cachedRateLimitPlayer } = await import(
   '@/modules/platform-integration/player-identity.services'
 );
 
@@ -77,6 +77,16 @@ describe('host player identity resolution', () => {
       photo_url: null,
       status: 'active',
     });
+  });
+
+  it('only supplies a per-player rate bucket after token verification', async () => {
+    const token = hostToken('3');
+    expect(cachedRateLimitPlayer(token)).toBeUndefined();
+    await resolvePlayerIdentity({ token });
+    expect(cachedRateLimitPlayer(token)).toBe('cuid_existing_3');
+    expect(cachedRateLimitPlayer(hostToken('3', 'wrong'))).toBeUndefined();
+    clearPlayerTokenCache();
+    expect(cachedRateLimitPlayer(token)).toBeUndefined();
   });
 
   it('maps a host token (sub "3") to the internal player id, not "3"', async () => {

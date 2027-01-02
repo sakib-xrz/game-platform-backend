@@ -41,6 +41,64 @@ type ClaimedEvent = {
   created_at: Date;
 };
 
+// Only public table updates can be grouped. Keep each private wallet or
+// acceptance message separate, and flush before round transitions.
+export function groupPublicBets(events: ClaimedEvent[]): ClaimedEvent[][] {
+  const groups: ClaimedEvent[][] = [];
+  const pending = new Map<string, ClaimedEvent[]>();
+  const flush = () => {
+    groups.push(...pending.values());
+    pending.clear();
+  };
+  for (const event of events) {
+    const room = event.socket_room;
+    if (room?.startsWith('game:') &&
+        event.event_type === room.slice(5).replaceAll('-', '_') + '.bet.placed') {
+      const group = pending.get(room) ?? [];
+      group.push(event);
+      pending.set(room, group);
+    } else {
+      if (!room?.startsWith('user:')) flush();
+      groups.push([event]);
+    }
+  }
+  flush();
+  return groups;
+}
+
+// The table's round, option and schema often repeat hundreds of times.
+// Keep the original array for mixed schemas during rolling upgrades.
+export function packPublicBets(messages: Record<string, unknown>[]) {
+  if (messages.length < 2) return messages;
+  const first = messages[0]!;
+  const keys = Object.keys(first);
+  if (!messages.every(row => Object.keys(row).length === keys.length
+    && keys.every(key => Object.hasOwn(row, key)))) return messages;
+  const shared = keys.filter(key => messages.every(row => row[key] === first[key]));
+  const fields = keys.filter(key => !shared.includes(key));
+  return {
+    common: Object.fromEntries(shared.map(key => [key, first[key]])),
+    fields,
+    rows: messages.map(row => fields.map(key => row[key])),
+  };
+}
+
+function publish(group: ClaimedEvent[]) {
+  const io = getSocketServer();
+  const event = group[0]!;
+  const room = event.socket_room;
+  const messages = group.map(item => ({ event_id: item.id, ...(item.payload as object) }));
+  if (room && group.length > 1) {
+    const batchRoom = room + ':batch';
+    io.to(batchRoom).emit(event.event_type + '.batch', messages);
+    const compactRoom = room + ':compact';
+    io.to(compactRoom).emit(event.event_type + '.batch', packPublicBets(messages));
+    const legacy = io.to(room).except([batchRoom, compactRoom]);
+    for (const message of messages) legacy.emit(event.event_type, message);
+  } else if (room) io.to(room).emit(event.event_type, messages[0]);
+  else io.emit(event.event_type, messages[0]);
+}
+
 const processBatch = async (): Promise<void> => {
   if (running) return;
   running = true;
@@ -91,27 +149,27 @@ const processBatch = async (): Promise<void> => {
       );
 
       const published_ids: string[] = [];
-      for (const event of events) {
+      for (const group of groupPublicBets(events)) {
         try {
-          const io = getSocketServer();
-          if (event.socket_room) io.to(event.socket_room).emit(event.event_type, { event_id: event.id, ...(event.payload as object) });
-          else io.emit(event.event_type, { event_id: event.id, ...(event.payload as object) });
-          published_ids.push(event.id);
+          publish(group);
+          published_ids.push(...group.map(event => event.id));
         } catch (error) {
-          // attempt_count was already incremented by the claim.
-          const previous_attempts = Math.max(0, event.attempt_count - 1);
-          const delay_ms = Math.min(30000, 500 * 2 ** Math.min(previous_attempts, 6));
-          const terminal = event.attempt_count >= 12;
-          await prisma.outboxEvent.update({
-            where: { id: event.id },
-            data: {
-              status: terminal ? OutboxStatus.failed : OutboxStatus.pending,
-              available_at: new Date(Date.now() + delay_ms),
-              locked_at: null,
-              locked_by: null,
-              last_error: error instanceof Error ? error.message.slice(0, 1000) : String(error).slice(0, 1000),
-            },
-          });
+          for (const event of group) {
+            // attempt_count was already incremented by the claim.
+            const previous_attempts = Math.max(0, event.attempt_count - 1);
+            const delay_ms = Math.min(30000, 500 * 2 ** Math.min(previous_attempts, 6));
+            const terminal = event.attempt_count >= 12;
+            await prisma.outboxEvent.update({
+              where: { id: event.id },
+              data: {
+                status: terminal ? OutboxStatus.failed : OutboxStatus.pending,
+                available_at: new Date(Date.now() + delay_ms),
+                locked_at: null,
+                locked_by: null,
+                last_error: error instanceof Error ? error.message.slice(0, 1000) : String(error).slice(0, 1000),
+              },
+            });
+          }
         }
       }
 

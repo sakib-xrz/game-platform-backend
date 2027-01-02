@@ -1,3 +1,5 @@
+import { finishBet, insertWheelBet } from '@/modules/greedy/bet-writes';
+import { withBetTransaction } from '@/modules/greedy/greedy.utils';
 import httpStatus from 'http-status';
 import {
   Lucky77RoundStatus,
@@ -20,11 +22,11 @@ import {
 import { processSeamlessBetDebit,
   preDebitSeamlessBet,
   withSeamlessBetLock,
+  withPlayerBetLock,
   type PrepaidSeamlessDebit,
 } from '@/modules/platform-integration/seamless-wallet.services';
 import {
   compensateFailedSeamlessBet,
-  markSeamlessBetCommitted,
 } from '@/modules/platform-integration/seamless-transfer.services';
 import {
   attachUserId,
@@ -52,7 +54,6 @@ import type { PlaceBetBody } from './lucky-77.validation';
 import type { WalletBalanceUpdatedPayload } from '@/modules/wallet/wallet.types';
 import {
   buildLucky77BetPlacedPayload,
-  withSerializableRetry,
   withPayoutMultiplier,
   withPayoutMultipliers,
 } from './lucky-77.utils';
@@ -391,7 +392,7 @@ const getSnapshot = async (user_id: string) => {
 const placeBetTransaction = async (
   user_id: string,
   payload: PlaceBetBody,
-  // Generated once per request, OUTSIDE the serializable retry loop: the
+  // Generated once per request, OUTSIDE the transaction retry loop: the
   // host-wallet debit idempotencyKey is derived from it, so a retried
   // transaction re-sends the same key instead of debiting the player again.
   bet_id: string = randomUUID(),
@@ -401,9 +402,9 @@ const placeBetTransaction = async (
   const amount = BigInt(payload.amount);
   const req_hash = requestHash(payload);
 
-  return withSerializableRetry(async (tx) => {
+  return withBetTransaction(user_id, async (tx) => {
     const idempotency_rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      INSERT INTO idempotency_records (
+      /* bet-write */ INSERT INTO idempotency_records (
         id,
         user_id,
         scope,
@@ -462,7 +463,7 @@ const placeBetTransaction = async (
     // Lock the round row in shared mode for the duration of this bet transaction.
     // The worker needs an UPDATE lock to transition betting_open -> betting_locked,
     // so it must wait for every already-accepted/in-flight bet transaction to finish.
-    // CURRENT_TIMESTAMP keeps the deadline decision on the database clock.
+    // Check database time after waiting for any earlier tap from this player.
     const round_barrier = await tx.$queryRaw<
       Array<{
         id: string;
@@ -491,7 +492,7 @@ const placeBetTransaction = async (
         runtime.current_round_id AS runtime_round_id,
         game_round.status::text AS status,
         game_round.betting_ends_at,
-        CURRENT_TIMESTAMP AS server_now,
+        statement_timestamp() AS server_now,
         betting_option.id AS option_id,
         betting_option.payout_numerator,
         betting_option.payout_denominator,
@@ -600,41 +601,19 @@ const placeBetTransaction = async (
       ledger_id = debitResult.ledgerId;
     }
 
-    const bet = await tx.lucky77Bet.create({
-      select: { id: true, accepted_at: true },
-      data: {
-        id: bet_id,
-        game_id: barrier.game_id,
-        round_id: barrier.id,
-        user_id,
-        wallet_id: debited_wallet?.id ?? null,
-        option_version_id: barrier.option_id,
-        amount,
-        payout_numerator: barrier.payout_numerator,
-        payout_denominator: barrier.payout_denominator,
-        client_request_id: payload.client_request_id,
-        wallet_debit_ledger_id: ledger_id,
-      },
+    const bet = await insertWheelBet(tx, 'lucky_77', {
+      id: bet_id,
+      game_id: barrier.game_id,
+      round_id: barrier.id,
+      user_id,
+      wallet_id: debited_wallet?.id ?? null,
+      option_version_id: barrier.option_id,
+      amount,
+      payout_numerator: barrier.payout_numerator,
+      payout_denominator: barrier.payout_denominator,
+      client_request_id: payload.client_request_id,
+      wallet_debit_ledger_id: ledger_id,
     });
-    const bettor_option_aggregate = await tx.lucky77Bet.aggregate({
-      where: {
-        round_id: barrier.id,
-        option_version_id: barrier.option_id,
-        user_id,
-      },
-      _sum: { amount: true },
-      _count: { _all: true },
-      _min: { accepted_at: true },
-      _max: { accepted_at: true },
-    });
-    if (
-      bettor_option_aggregate._sum.amount === null ||
-      bettor_option_aggregate._min.accepted_at === null ||
-      bettor_option_aggregate._max.accepted_at === null
-    ) {
-      throw new Error('Accepted Lucky 77 bet aggregate is unavailable');
-    }
-
     const response: BetResponse = {
       bet_id: bet.id,
       round_id: barrier.id,
@@ -652,63 +631,45 @@ const placeBetTransaction = async (
         option_id: barrier.option_id,
         amount,
         accepted_at: bet.accepted_at,
-        total_amount: bettor_option_aggregate._sum.amount,
-        bet_count: bettor_option_aggregate._count._all,
-        first_bet_at: bettor_option_aggregate._min.accepted_at,
-        last_bet_at: bettor_option_aggregate._max.accepted_at,
+        total_amount: BigInt(bet.total_amount),
+        bet_count: bet.bet_count,
+        first_bet_at: bet.first_bet_at,
+        last_bet_at: bet.last_bet_at,
       },
       attachUserId(user_id, resolveGameIdentitySync(user_id)),
     );
 
-    await tx.idempotencyRecord.update({
-      select: { id: true },
-      where: {
-        user_id_scope_idempotency_key: {
-          user_id,
-          scope: LUCKY_77_IDEMPOTENCY_SCOPE,
-          idempotency_key: payload.client_request_id,
-        },
+    await finishBet(tx, idempotency_rows[0]!.id, toJsonSafe(response) as Prisma.InputJsonValue, [
+      {
+        aggregate_type: 'lucky_77_bet',
+        aggregate_id: bet.id,
+        event_type: 'lucky_77.bet.accepted',
+        socket_room: `user:${user_id}`,
+        payload: toJsonSafe(response) as Prisma.InputJsonValue,
       },
-      data: {
-        status: IdempotencyStatus.completed,
-        http_status: httpStatus.CREATED,
-        response_body: toJsonSafe(response) as Prisma.InputJsonValue,
+      {
+        aggregate_type: 'lucky_77_bet',
+        aggregate_id: bet.id,
+        event_type: 'lucky_77.bet.placed',
+        socket_room: LUCKY_77_SOCKET_ROOM,
+        payload: toJsonSafe(public_bet_event) as Prisma.InputJsonValue,
       },
-    });
-
-    await tx.outboxEvent.createMany({
-      data: [
-        {
-          aggregate_type: 'lucky_77_bet',
-          aggregate_id: bet.id,
-          event_type: 'lucky_77.bet.accepted',
-          socket_room: `user:${user_id}`,
-          payload: toJsonSafe(response) as Prisma.InputJsonValue,
-        },
-        {
-          aggregate_type: 'lucky_77_bet',
-          aggregate_id: bet.id,
-          event_type: 'lucky_77.bet.placed',
-          socket_room: LUCKY_77_SOCKET_ROOM,
-          payload: toJsonSafe(public_bet_event) as Prisma.InputJsonValue,
-        },
-        ...(bot_bet || !debited_wallet
-          ? []
-          : [{
-              aggregate_type: 'wallet',
-              aggregate_id: debited_wallet.id,
-              event_type: 'wallet.balance.updated',
-              socket_room: `user:${user_id}`,
-              payload: {
-                wallet_id: debited_wallet.id,
-                balance: debited_wallet.balance_after.toString(),
-                wallet_version: debited_wallet.version,
-                reason: 'lucky_77_bet',
-                round_id: barrier.id,
-              } satisfies WalletBalanceUpdatedPayload,
-            }]),
-      ],
-    });
+      ...(bot_bet || !debited_wallet
+        ? []
+        : [{
+            aggregate_type: 'wallet',
+            aggregate_id: debited_wallet.id,
+            event_type: 'wallet.balance.updated',
+            socket_room: `user:${user_id}`,
+            payload: {
+              wallet_id: debited_wallet.id,
+              balance: debited_wallet.balance_after.toString(),
+              wallet_version: debited_wallet.version,
+              reason: 'lucky_77_bet',
+              round_id: barrier.id,
+            } satisfies WalletBalanceUpdatedPayload,
+          }]),
+    ]);
 
     return response;
   });
@@ -718,6 +679,14 @@ const placeBet = async (user_id: string, payload: PlaceBetBody) => {
   if (await isBotUserId(user_id)) {
     return placeBetTransaction(user_id, payload);
   }
+  // A retry can arrive while the first host debit is still in flight.
+  // Wait before preflight so it can see the completed idempotency record.
+  // Distinct taps keep their own keys and can contact the host concurrently.
+  const requestKey = sha256(JSON.stringify([LUCKY_77_IDEMPOTENCY_SCOPE, user_id, payload.client_request_id]));
+  return withPlayerBetLock('request:' + requestKey, () => placePlayerBet(user_id, payload));
+};
+
+const placePlayerBet = async (user_id: string, payload: PlaceBetBody) => {
   const bet_id = randomUUID();
   try {
     // Seamless players: take the host debit before the transaction so no
@@ -739,9 +708,7 @@ const placeBet = async (user_id: string, payload: PlaceBetBody) => {
         placeBetTransaction(user_id, payload, bet_id, prepaid),
       ),
     );
-    if (response.bet_id === bet_id) {
-      await markSeamlessBetCommitted(bet_id);
-    } else {
+    if (response.bet_id !== bet_id) {
       // Answered from an earlier identical request: this attempt's debit
       // (if any) belongs to no bet and must be given back.
       await compensateFailedSeamlessBet(bet_id);

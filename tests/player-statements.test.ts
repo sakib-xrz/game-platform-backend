@@ -24,3 +24,12 @@ it('bounds the number of names without reassigning a previously prepared query',
   expect(name(query(24))).toBe('');
   expect(name(query(0))).toBe(keys[0]);
 });
+
+it('keeps explicitly marked fixed bet writes in their own bounded namespace', () => {
+  const name = playerStatementNames();
+  const sql = '/* bet-write */ WITH confirmed AS (UPDATE wallets SET balance = $1 RETURNING id) SELECT * FROM confirmed';
+  expect(name({ sql })).toBe('bet_write_1');
+  expect(name({ sql })).toBe('bet_write_1');
+  expect(name({ sql: 'SELECT /* player-read */ $1' })).toBe('player_read_1');
+  expect(name({ sql: '/* bet-write */ DELETE FROM wallets' })).toBe('');
+});

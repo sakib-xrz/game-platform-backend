@@ -23,14 +23,21 @@ export const initializeSocket = (http_server: HttpServer): Server => {
   io.adapter(createAdapter(redisClient));
 
   io.on('connection', (socket) => {
-    socket.join('game:greedy');
-    socket.join('game:teen-patti');
-    socket.join('game:lucky-77');
-    socket.join('game:greedy-classic');
-
-    // Same identity rules as HTTP requests: host-signed token first (mapped
-    // to the internal player id), legacy user_id only for non-host players.
     const auth = socket.handshake.auth ?? {};
+    const games = ['greedy', 'teen-patti', 'lucky-77', 'greedy-classic'];
+    // Older clients subscribe to all boards. A new client opts in to just
+    // one board and an additional room for grouped public bet notifications.
+    const selected = games.includes(auth.game) ? auth.game : null;
+    for (const game of games) {
+      const room = 'game:' + game;
+      if (!selected || game === selected) socket.join(room);
+      else socket.leave(room);
+      if (game === selected && auth.betBatch === 'v1') socket.join(room + ':batch');
+      else socket.leave(room + ':batch');
+      if (game === selected && auth.betBatch === 'v2') socket.join(room + ':compact');
+      else socket.leave(room + ':compact');
+    }
+
     resolvePlayerIdentity({
       token: typeof auth.token === 'string' ? auth.token : undefined,
       appKey: typeof auth.app === 'string' ? auth.app : undefined,

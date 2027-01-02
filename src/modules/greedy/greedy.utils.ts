@@ -87,6 +87,10 @@ export const computeGreedyDailyRoundNumber = async (
 const RETRYABLE_POSTGRES_CODES = ['40001', '40P01'] as const;
 
 export const isRetryableTransactionError = (error: unknown): boolean => {
+  // A serialization abort at COMMIT can escape the pg adapter directly
+  // instead of being wrapped as P2034. Do not retry ambiguous network errors.
+  if (error instanceof Error && error.name === 'DriverAdapterError'
+      && error.message === 'TransactionWriteConflict') return true;
   if (!(error instanceof Prisma.PrismaClientKnownRequestError)) return false;
   if (error.code === 'P2034') return true;
   if (error.code !== 'P2010') return false;
@@ -103,7 +107,8 @@ export const isRetryableTransactionError = (error: unknown): boolean => {
   );
 };
 
-export const withSerializableRetry = async <T>(
+const withTransactionRetry = async <T>(
+  isolationLevel: Prisma.TransactionIsolationLevel,
   fn: (tx: Prisma.TransactionClient) => Promise<T>,
   attempts = 4,
 ): Promise<T> => {
@@ -112,7 +117,7 @@ export const withSerializableRetry = async <T>(
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
       return await prisma.$transaction(fn, {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        isolationLevel,
         maxWait: 5000,
         timeout: 10000,
       });
@@ -132,6 +137,25 @@ export const withSerializableRetry = async <T>(
 
   throw last_error;
 };
+
+export const withSerializableRetry = <T>(
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  attempts = 4,
+) => withTransactionRetry(Prisma.TransactionIsolationLevel.Serializable, fn, attempts);
+
+// Only bet placement uses this path. Serialize the player's exposure checks
+// across all API instances, even when Redis is unavailable. READ COMMITTED
+// gives the next statement a fresh view after waiting for the prior tap.
+// The round FOR SHARE barrier still excludes closing/settling the round.
+// Independent players can insert into the same board without predicate-lock
+// conflicts on the aggregate queries. Workers retain serializable isolation.
+export const withBetTransaction = <T>(
+  userId: string,
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+) => withTransactionRetry(Prisma.TransactionIsolationLevel.ReadCommitted, async (tx) => {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(7101, hashtext(${userId}))`;
+  return fn(tx);
+});
 
 export const calculatePayout = (
   amount: bigint,

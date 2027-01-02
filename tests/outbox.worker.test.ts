@@ -115,3 +115,32 @@ describe('outbox worker', () => {
     emit.mockReset();
   });
 });
+
+it('batches only public bets for the same room and never crosses the result', async () => {
+  const { groupPublicBets } = await import('@/workers/outbox.worker');
+  const bet = (id: string) => ({
+    ...event(id), socket_room: 'game:lucky-77', event_type: 'lucky_77.bet.placed',
+  });
+  const groups = groupPublicBets([
+    bet('first'),
+    { ...event('private'), socket_room: 'user:one', event_type: 'wallet.balance.updated' },
+    bet('second'),
+    { ...event('result'), socket_room: 'game:lucky-77', event_type: 'lucky_77.round.result' },
+    bet('next'),
+  ]);
+  expect(groups.map(group => group.map(item => item.id))).toEqual([
+    ['private'], ['first', 'second'], ['result'], ['next'],
+  ]);
+});
+
+it('packs identical fields only and retains mixed-version event shapes', async () => {
+  const { packPublicBets } = await import('@/workers/outbox.worker');
+  const batch = Array.from({ length: 500 }, (_, i) => ({
+    round_id: 'round-123456789', option_id: 'chosen-option', user_id: String(i),
+    total_amount: '9007199254740993', display_name: null,
+  }));
+  const packed = packPublicBets(batch);
+  expect(packed).toMatchObject({ fields: ['user_id'], common: { total_amount: '9007199254740993' } });
+  expect(JSON.stringify(packed).length).toBeLessThan(JSON.stringify(batch).length / 2);
+  expect(packPublicBets([batch[0]!, { legacy: true }])).toEqual([batch[0], { legacy: true }]);
+});

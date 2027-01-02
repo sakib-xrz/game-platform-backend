@@ -98,6 +98,7 @@ const config = {
     process.env.GREEDY_WORKER_POLL_MS,
     200,
   ),
+  wallet_credit_concurrency: Math.min(24, parsePositiveInt(process.env.WALLET_CREDIT_CONCURRENCY, 16)),
   outbox_poll_ms: parsePositiveInt(process.env.OUTBOX_POLL_MS, 150),
   ops_alert_webhook_url:
     process.env.OPS_ALERT_WEBHOOK_URL || process.env.ADMIN_WEBHOOK_URL || '',

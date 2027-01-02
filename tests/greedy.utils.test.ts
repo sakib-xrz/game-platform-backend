@@ -26,6 +26,9 @@ describe('Greedy utility rules', () => {
       { code: 'P2010', clientVersion: 'test', meta: { code: '23505' } },
     );
 
+    const adapterConflict = Object.assign(new Error('TransactionWriteConflict'), { name: 'DriverAdapterError' });
+    expect(isRetryableTransactionError(adapterConflict)).toBe(true);
+    expect(isRetryableTransactionError(Object.assign(new Error('Connection closed'), { name: 'DriverAdapterError' }))).toBe(false);
     expect(isRetryableTransactionError(prisma_conflict)).toBe(true);
     expect(isRetryableTransactionError(raw_conflict)).toBe(true);
     expect(isRetryableTransactionError(other_raw_error)).toBe(false);

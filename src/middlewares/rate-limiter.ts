@@ -1,11 +1,20 @@
 import type { NextFunction, Request, Response } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { redisClient } from '@/infrastructure/redis/redis.client';
+import { cachedRateLimitPlayer } from '@/modules/platform-integration/player-identity.services';
 import { logger } from '@/utils/logger';
 
 export const apiRateLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 600,
+  keyGenerator: (req) => {
+    // Players on mobile networks often share an IP. Never trust a raw user ID
+    // or unverified token as a key, and keep non-game endpoints IP-scoped.
+    const player = req.path.startsWith('/api/v1/games/')
+      ? cachedRateLimitPlayer(req.header('x-player-token'))
+      : undefined;
+    return player ? 'player:' + player : ipKeyGenerator(req.ip || 'unknown');
+  },
   message: {
     success: false,
     statusCode: 429,

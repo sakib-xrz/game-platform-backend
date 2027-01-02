@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => {
   const ordered = vi.fn();
   const tx = {
     $queryRaw: vi.fn(),
+    $executeRaw: vi.fn(),
     idempotencyRecord: {
       findUnique: vi.fn(),
       update: vi.fn(),
@@ -13,7 +14,6 @@ const mocks = vi.hoisted(() => {
       create: vi.fn(),
     },
     wallet: { findFirst: vi.fn() },
-    walletLedger: { create: vi.fn() },
     outboxEvent: { createMany: vi.fn() },
   };
   return {
@@ -33,7 +33,8 @@ vi.mock('@/lib/prisma', () => ({
 }));
 
 vi.mock('@/modules/greedy/greedy.utils', () => ({
-  withSerializableRetry: async <T>(
+  withBetTransaction: async <T>(
+    _userId: string,
     operation: (tx: typeof mocks.tx) => Promise<T>,
   ) => operation(mocks.tx),
 }));
@@ -110,8 +111,12 @@ describe('Teen Patti bet transaction contract', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.acceptedDates.length = 0;
-    mocks.tx.walletLedger.create.mockResolvedValue({ id: 'ledger-1' });
-    mocks.tx.idempotencyRecord.update.mockResolvedValue({});
+    mocks.tx.$executeRaw.mockImplementation(async (sql) => {
+      if (!sql.text?.includes('INSERT INTO outbox_events')) return 1;
+      const data = JSON.parse(sql.values[2]);
+      await mocks.tx.outboxEvent.createMany({ data });
+      return data.length;
+    });
     mocks.tx.outboxEvent.createMany.mockResolvedValue({ count: 3 });
     const raw = mocks.tx.$queryRaw.mockReset();
     const previous = mocks.ordered.mockReset();
@@ -193,7 +198,6 @@ describe('Teen Patti bet transaction contract', () => {
     expect(query.text).toContain('FOR SHARE OF game_round');
     expect(mocks.ordered).toHaveBeenCalledTimes(2);
     expect(mocks.tx.teenPattiBet.create).not.toHaveBeenCalled();
-    expect(mocks.tx.walletLedger.create).not.toHaveBeenCalled();
     expect(mocks.tx.outboxEvent.createMany).not.toHaveBeenCalled();
   });
 
@@ -214,7 +218,7 @@ describe('Teen Patti bet transaction contract', () => {
       message: 'Bet amount is not an enabled chip denomination',
     });
     expect(mocks.tx.teenPattiBet.create).not.toHaveBeenCalled();
-    expect(mocks.tx.walletLedger.create).not.toHaveBeenCalled();
+    expect(mocks.ordered).toHaveBeenCalledTimes(2);
   });
 
   it('writes the public aggregate event beside private bet and wallet events', async () => {

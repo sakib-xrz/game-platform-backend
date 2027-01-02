@@ -3,8 +3,9 @@ import type { Prisma } from '@/generated/prisma/client';
 
 const mock = vi.hoisted(() => {
   const tx = {
-    wallet: { update: vi.fn(async () => ({ version: 8 })) },
-    walletLedger: { create: vi.fn(async () => ({ id: 'ledger' })) },
+    $queryRaw: vi.fn(async (sql: Prisma.Sql) => [{
+      wallet_id: 'wallet', balance_before: 100n, balance_after: sql.values[6], version: 8,
+    }]),
     $executeRaw: vi.fn(async () => 1),
     outboxEvent: { create: vi.fn() },
   };
@@ -22,9 +23,6 @@ const mock = vi.hoisted(() => {
   };
 });
 vi.mock('@/lib/prisma', () => ({ default: mock.db }));
-vi.mock('@/modules/wallet/wallet.services', () => ({
-  walletForDebit: async () => ({ id: 'wallet', balance: 100n }),
-}));
 vi.mock('@/infrastructure/redis/redis.client', () => ({ redisClient: { isReady: false } }));
 vi.mock('@/utils/logger', () => ({ logger: { warn: vi.fn() } }));
 
@@ -55,6 +53,14 @@ describe('display balance after out-of-order wallet responses', () => {
     vi.unstubAllGlobals();
   });
 
+  it('refuses a missing or already reversed host debit and schedules no correction', async () => {
+    mock.tx.$queryRaw.mockResolvedValueOnce([]);
+    await expect(commit(110n)).rejects.toThrow('No matching confirmed wallet debit');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mock.tx.outboxEvent.create).not.toHaveBeenCalled();
+  });
+
   it('does not query the wallet after a normal debit or a rollback', async () => {
     await commit(90n);
     await expect(commit(110n, true)).rejects.toThrow('rolled back');
@@ -78,7 +84,7 @@ describe('display balance after out-of-order wallet responses', () => {
         payload: expect.objectContaining({ wallet_version: 9, balance: '90' }),
       }),
     });
-    expect(mock.tx.walletLedger.create).toHaveBeenCalledTimes(2);
+    expect(mock.tx.$queryRaw).toHaveBeenCalledTimes(2);
   });
 
   it('does not publish when the guarded update skips a newer or pending transaction', async () => {

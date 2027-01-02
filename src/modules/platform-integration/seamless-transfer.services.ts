@@ -1,3 +1,4 @@
+import config from '@/config';
 import { randomUUID } from 'node:crypto';
 import prisma from '@/lib/prisma';
 import {
@@ -42,7 +43,9 @@ export const seamlessKeys = {
   adminAdjustment: (adjustment_id: string) => `admin-adjust:${adjustment_id}`,
 };
 
-const DISPATCH_BATCH = 25;
+const CREDIT_CONCURRENCY = config.wallet_credit_concurrency;
+const CREDIT_BATCH = 2 * CREDIT_CONCURRENCY;
+const RECONCILE_BATCH = 25;
 const PROCESSING_LOCK_TIMEOUT_MS = 60_000;
 const MAX_BACKOFF_MS = 5 * 60_000;
 const STUCK_ALERT_ATTEMPTS = 10;
@@ -135,7 +138,7 @@ const claimCredits = async (only_key?: string): Promise<TransferRow[]> =>
         AND next_attempt_at <= CURRENT_TIMESTAMP
         ${only_key ? Prisma.sql`AND idempotency_key = ${only_key}` : Prisma.empty}
       ORDER BY created_at ASC
-      LIMIT ${DISPATCH_BATCH}
+      LIMIT ${CREDIT_BATCH}
       FOR UPDATE SKIP LOCKED
     )
     RETURNING t.id, t.idempotency_key, t.type, t.platform_app_id, t.user_id,
@@ -180,26 +183,26 @@ export async function refreshSeamlessMirrorBalance(
   reason: string,
 ): Promise<bigint | null> {
   try {
+    // Sample the version before the remote read. A newer debit must win
+    // over a slow credit refresh, and a skipped update must not emit an event.
+    const wallet = await prisma.wallet.findFirst({
+      where: { user_id, currency: { code: 'COIN', is_active: true } },
+      select: { id: true, version: true },
+    }) ?? await ensureWallet(user_id);
     const balance = await SeamlessWalletClient.getRemoteBalance(app, external_user_id);
-    const wallet = await ensureWallet(user_id);
-    const updated = await prisma.wallet.update({
-      where: { id: wallet.id },
-      data: { balance, version: { increment: 1 } },
-    });
-    await prisma.outboxEvent.create({
-      data: {
-        aggregate_type: 'wallet',
-        aggregate_id: wallet.id,
-        event_type: 'wallet.balance.updated',
-        socket_room: `user:${user_id}`,
-        payload: {
-          wallet_id: wallet.id,
-          balance: balance.toString(),
-          wallet_version: updated.version,
-          reason,
-        },
-      },
-    });
+    const written = await prisma.$executeRaw(Prisma.sql`
+      WITH changed AS (
+        UPDATE wallets SET balance = ${balance}, version = version + 1, updated_at = statement_timestamp()
+        WHERE id = ${wallet.id} AND user_id = ${user_id} AND version = ${wallet.version}
+        RETURNING id, balance, version
+      )
+      INSERT INTO outbox_events (id, aggregate_type, aggregate_id, event_type, socket_room, payload)
+      SELECT ${randomUUID()}, 'wallet', id, 'wallet.balance.updated', ${'user:' + user_id},
+             jsonb_build_object('wallet_id', id, 'balance', balance::text, 'wallet_version', version,
+                                'reason', ${reason}::text)
+      FROM changed
+    `);
+    if (!written) return null;
     return balance;
   } catch (error) {
     // Display-only mirror: the next player request re-syncs it anyway.
@@ -208,21 +211,13 @@ export async function refreshSeamlessMirrorBalance(
   }
 }
 
-const deliverCredit = async (row: TransferRow): Promise<boolean> => {
+// Cache only within the claimed batch so the next tick sees key rotations.
+type CreditApps = Map<string, Promise<SeamlessAppConfig | null>>;
+const deliverCredit = async (row: TransferRow, apps: CreditApps = new Map()): Promise<boolean> => {
   try {
-    const app = await prisma.platformApp.findUnique({
-      where: { id: row.platform_app_id },
-      select: {
-        id: true,
-        app_name: true,
-        app_key: true,
-        package_name: true,
-        wallet_mode: true,
-        wallet_base_url: true,
-        signing_secret: true,
-        signing_secret_previous: true,
-      },
-    });
+    const pending = apps.get(row.platform_app_id) ?? Promise.resolve(loadApp(row.platform_app_id));
+    apps.set(row.platform_app_id, pending);
+    const app = await pending;
     if (!app) throw new Error(`Platform app ${row.platform_app_id} not found`);
 
     const result = await SeamlessWalletClient.creditRemotePayout(
@@ -325,7 +320,7 @@ export async function journalSeamlessDebit(params: {
   const now = new Date();
   const nextAttempt = new Date(now.getTime() + ORPHAN_DEBIT_AGE_MS);
   await prisma.$executeRaw(Prisma.sql`
-    INSERT INTO seamless_wallet_transfers (
+    /* bet-write */ INSERT INTO seamless_wallet_transfers (
       id, idempotency_key, direction, type, status, platform_app_id, user_id,
       external_user_id, amount, game_code, round_id, reference_id, attempt_count,
       next_attempt_at, created_at, updated_at
@@ -344,7 +339,7 @@ export async function markSeamlessDebitHostConfirmed(
 ): Promise<void> {
   const now = new Date();
   await prisma.$executeRaw(Prisma.sql`
-    UPDATE seamless_wallet_transfers
+    /* bet-write */ UPDATE seamless_wallet_transfers
        SET host_confirmed_at = ${now}, host_tx_id = ${result.txId ?? null},
            host_balance_after = ${result.balanceAfter ?? null}, updated_at = ${now}
      WHERE idempotency_key = ${idempotency_key} AND direction = 'debit'
@@ -545,22 +540,6 @@ export async function markSeamlessDebitCompleted(idempotency_key: string): Promi
   }
 }
 
-/** Bet committed: close its debit journal row (best-effort; reconciler is the fallback). */
-export async function markSeamlessBetCommitted(bet_id: string): Promise<void> {
-  try {
-    const now = new Date();
-    await prisma.$executeRaw(Prisma.sql`
-      UPDATE seamless_wallet_transfers
-         SET status = 'completed', completed_at = ${now}, updated_at = ${now}
-       WHERE idempotency_key = ${seamlessKeys.betDebit(bet_id)} AND status = 'pending'
-    `);
-  } catch (error) {
-    // Never fail an accepted bet over bookkeeping; the reconciler sees the
-    // committed bet row and closes the journal entry itself.
-    logger.warn('seamless_debit_commit_mark_failed', { bet_id, error });
-  }
-}
-
 /**
  * Called when a bet request finally failed. If the host already took the
  * coins for this bet, the player gets them back immediately.
@@ -584,6 +563,29 @@ export async function compensateFailedSeamlessBet(bet_id: string): Promise<void>
 /* Dispatcher tick (run by the worker process)                         */
 /* ------------------------------------------------------------------ */
 
+export async function deliverCreditBatch<T extends { user_id: string }>(
+  rows: T[],
+  deliver: (row: T) => Promise<unknown>,
+) {
+  const perPlayer = new Map<string, T[]>();
+  for (const row of rows) {
+    const queue = perPlayer.get(row.user_id) ?? [];
+    queue.push(row);
+    perPlayer.set(row.user_id, queue);
+  }
+  const queues = perPlayer.values();
+  const failures: unknown[] = [];
+  await Promise.all(Array.from({ length: Math.min(CREDIT_CONCURRENCY, perPlayer.size) }, async () => {
+    for (const queue of queues) {
+      for (const row of queue) {
+        try { await deliver(row); }
+        catch (error) { failures.push(error); }
+      }
+    }
+  }));
+  if (failures.length) throw new AggregateError(failures, 'Credit delivery failed');
+}
+
 let tick_running = false;
 
 export async function runSeamlessTransferTick(): Promise<void> {
@@ -601,8 +603,15 @@ export async function runSeamlessTransferTick(): Promise<void> {
     });
 
     // 2. Deliver due credits.
-    const credits = await claimCredits();
-    for (const row of credits) await deliverCredit(row);
+    // A burst of winners should not wait behind hundreds of independent
+    // host calls. Keep each player's credits sequential and bound the load.
+    const until = Date.now() + 1500;
+    for (let pass = 0; pass < 10; pass++) {
+      const credits = await claimCredits();
+      const apps: CreditApps = new Map();
+      await deliverCreditBatch(credits, row => deliverCredit(row, apps));
+      if (credits.length < CREDIT_BATCH || Date.now() >= until) break;
+    }
 
     // 3. Reconcile orphaned debits (bet tx never committed).
     const debits = await prisma.seamlessWalletTransfer.findMany({
@@ -613,7 +622,7 @@ export async function runSeamlessTransferTick(): Promise<void> {
         created_at: { lt: new Date(Date.now() - ORPHAN_DEBIT_AGE_MS) },
       },
       orderBy: { created_at: 'asc' },
-      take: DISPATCH_BATCH,
+      take: RECONCILE_BATCH,
       select: debitSelect,
     });
     for (const row of debits) {

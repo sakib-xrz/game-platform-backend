@@ -149,6 +149,13 @@ const tokenCache = new Map<
   { player: Omit<ResolvedTokenPlayer, 'created'>; expiresAt: number }
 >();
 
+// Only a previously verified, unexpired cache entry may receive a player
+// rate-limit bucket. This lookup never authenticates or creates a player.
+export function cachedRateLimitPlayer(token: string | undefined) {
+  const entry = token ? tokenCache.get(token.trim()) : undefined;
+  return entry && entry.expiresAt > Date.now() ? entry.player.userId : undefined;
+}
+
 export const clearPlayerTokenCache = () => tokenCache.clear();
 
 /**
