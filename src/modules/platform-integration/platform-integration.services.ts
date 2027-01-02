@@ -150,6 +150,8 @@ const getWalletBalance = async (
   return wallet.balance;
 };
 
+import { rememberHumanIdentity } from '@/modules/game-bot/bot-identity';
+
 const serializeUserResponse = (
   user: Prisma.PlatformUserGetPayload<{ select: typeof platformUserSelect }>,
   balance: bigint,
@@ -240,7 +242,8 @@ const syncPlatformUser = async (
       return { user: updated, balance, created: false };
     });
 
-    return serializeUserResponse(result.user, result.balance, result.created);
+    rememberHumanIdentity(result.user.id, result.user.display_name, result.user.photo_url);
+  return serializeUserResponse(result.user, result.balance, result.created);
   }
 
   const result = await prisma.$transaction(async (tx) => {
@@ -272,6 +275,7 @@ const syncPlatformUser = async (
     return { user: created, balance, created: true };
   });
 
+  rememberHumanIdentity(result.user.id, result.user.display_name, result.user.photo_url);
   return serializeUserResponse(result.user, result.balance, result.created);
 };
 

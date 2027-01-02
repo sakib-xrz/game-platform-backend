@@ -37,12 +37,10 @@ export function roundNames(
     throw new Error('Incomplete bot name pool');
   }
   const names = parseNames(rows);
-  const imported = rows[0]!.imported_at.getTime();
   const rounds = new Map<string, { start: number; stride: number }>();
 
-  return (roundId: string, seed: number, firstBet?: Date, gameCode?: string) => {
-    if (!roundId || !Number.isInteger(seed) || seed < 1 || seed > POOL_SIZE ||
-        (firstBet && firstBet.getTime() < imported)) return undefined;
+  return (roundId: string, seed: number, _firstBet?: Date, gameCode?: string) => {
+    if (!roundId || !Number.isInteger(seed) || seed < 1 || seed > POOL_SIZE) return undefined;
 
     const sliceIndex = gameCode ? GAME_SLICE_INDEX.get(gameCode) : undefined;
     if (sliceIndex !== undefined) {

@@ -1,5 +1,5 @@
 import prisma from '@/lib/prisma';
-import { resolveGameIdentitySync } from '@/modules/game-bot/bot-identity';
+import { resolveGameIdentitySync, warmHumanIdentities } from '@/modules/game-bot/bot-identity';
 import {
   compareGreedyWinnerRankings,
   type GreedyWinnerAggregateInput,
@@ -103,6 +103,8 @@ export const getTeenPattiTopWinnersByRound = async (
   const payout_bps_by_round = new Map(
     rounds.map((round) => [round.id, round.config_version.winner_payout_bps]),
   );
+
+  await warmHumanIdentities(aggregates.map((item) => item.user_id));
 
   for (const target of unique_targets) {
     winners_by_round.set(

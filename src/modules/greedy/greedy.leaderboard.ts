@@ -1,7 +1,7 @@
 import prisma from '@/lib/prisma';
+import { warmHumanIdentities } from '@/modules/game-bot/bot-identity';
 import { loadSpecialWinners } from '@/modules/special-rounds/special-round.results';
 import { rankSpecialTopWinners, type SpecialWinnerAggregate, type WinningOptionPayout } from '@/modules/special-rounds/special-round.engine';
-import { getActiveBotIds } from '@/modules/game-bot/bot-identity';
 import type { GreedyTopWinner } from './greedy.types';
 
 /**
@@ -32,7 +32,6 @@ const resolveSpecialTargets = async (
 /**
  * Loads already-grouped winning stakes, then applies the shared pure ranking
  * rules. One query can decorate the current result and a page of history.
- * Bot users are excluded — the podium is humans only.
  */
 export const getGreedyTopWinnersByRound = async (
   targets: GreedyLeaderboardTarget[],
@@ -46,8 +45,6 @@ export const getGreedyTopWinnersByRound = async (
 
   if (!unique_targets.length) return winners_by_round;
 
-  const bot_ids = new Set(await getActiveBotIds());
-
   const aggregates = await prisma.greedyBet.groupBy({
     by: ['round_id', 'user_id', 'option_version_id'],
     where: {
@@ -59,9 +56,6 @@ export const getGreedyTopWinnersByRound = async (
             }]
           : [],
       ),
-      ...(bot_ids.size
-        ? { user_id: { notIn: [...bot_ids] } }
-        : {}),
     },
     _sum: { amount: true },
     _count: { _all: true },
@@ -69,14 +63,15 @@ export const getGreedyTopWinnersByRound = async (
   });
 
   const aggregates_by_round = new Map<string, SpecialWinnerAggregate[]>();
+  const participant_ids: string[] = [];
   for (const aggregate of aggregates) {
     if (
       aggregate._sum.amount === null ||
-      aggregate._min.accepted_at === null ||
-      bot_ids.has(aggregate.user_id)
+      aggregate._min.accepted_at === null
     ) {
       continue;
     }
+    participant_ids.push(aggregate.user_id);
     const round_aggregates = aggregates_by_round.get(aggregate.round_id) ?? [];
     round_aggregates.push({
       user_id: aggregate.user_id,
@@ -87,6 +82,8 @@ export const getGreedyTopWinnersByRound = async (
     });
     aggregates_by_round.set(aggregate.round_id, round_aggregates);
   }
+
+  await warmHumanIdentities(participant_ids);
 
   // Each player's payout is summed over every winning option at its own
   // multiplier, then ranked with the usual tie-breaks.

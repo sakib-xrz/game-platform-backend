@@ -14,6 +14,7 @@ import {
   type PlayerTokenClaims,
 } from '@/utils/player-token';
 import { logger } from '@/utils/logger';
+import { rememberHumanIdentity } from '@/modules/game-bot/bot-identity';
 
 /**
  * Host-app player identity.
@@ -106,6 +107,7 @@ export const upsertPlatformPlayer = async (
           },
         })
       : existing;
+    rememberHumanIdentity(user.id, user.display_name, user.photo_url);
     return { user, created: false };
   }
 
@@ -120,6 +122,7 @@ export const upsertPlatformPlayer = async (
         status: PlatformUserStatus.active,
       },
     });
+    rememberHumanIdentity(user.id, user.display_name, user.photo_url);
     return { user, created: true };
   } catch (err) {
     if (

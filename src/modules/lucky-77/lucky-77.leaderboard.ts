@@ -1,4 +1,5 @@
 import prisma from '@/lib/prisma';
+import { warmHumanIdentities } from '@/modules/game-bot/bot-identity';
 import type { Lucky77TopWinner } from './lucky-77.types';
 import { rankLucky77WinnerAggregates } from './lucky-77.utils';
 
@@ -55,6 +56,8 @@ export const getLucky77TopWinnersByRound = async (
     });
     aggregates_by_round.set(aggregate.round_id, round_aggregates);
   }
+
+  await warmHumanIdentities(aggregates.map((item) => item.user_id));
 
   for (const target of unique_targets) {
     winners_by_round.set(

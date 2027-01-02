@@ -26,7 +26,7 @@ it('uses each slot exactly once and stays stable across workers, cache churn and
   expect(rows.map(r => b('second', r.slot))).not.toEqual(first);
   for (let i = 0; i < 150; i++) a('other-' + i, 10);
   expect(rows.map(r => a('first', r.slot))).toEqual(first);
-  expect(a('first', 10, new Date(99))).toBeUndefined();
+  expect(a('first', 10, new Date(99))).toBe(first[9]);
   expect(a('first', 10, new Date(101))).toBe(first[9]);
   expect(a('first', 0)).toBeUndefined();
   expect(roundNames([])('first', 1)).toBeUndefined();

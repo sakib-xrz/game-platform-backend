@@ -1,4 +1,5 @@
 import prisma from '@/lib/prisma';
+import { warmHumanIdentities } from '@/modules/game-bot/bot-identity';
 import { loadSpecialWinners } from '@/modules/special-rounds/special-round.results';
 import { rankSpecialTopWinners, type SpecialWinnerAggregate, type WinningOptionPayout } from '@/modules/special-rounds/special-round.engine';
 import type { GreedyClassicTopWinner } from './greedy-classic.types';
@@ -79,6 +80,8 @@ export const getGreedyClassicTopWinnersByRound = async (
     });
     aggregates_by_round.set(aggregate.round_id, round_aggregates);
   }
+
+  await warmHumanIdentities(aggregates.map((item) => item.user_id));
 
   // Each player's payout is summed over every winning option at its own
   // multiplier, then ranked with the usual tie-breaks.
