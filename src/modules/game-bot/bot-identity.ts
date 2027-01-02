@@ -1,4 +1,4 @@
-import { roundNames } from './round-names';
+import { GAME_SLICE_SIZE, roundNames } from './round-names';
 import { GameBotStatus } from '@/generated/prisma/client';
 import prisma from '@/lib/prisma';
 import { redisClient } from '@/infrastructure/redis/redis.client';
@@ -15,28 +15,66 @@ type BotRecord = {
   game_code: string;
 };
 
+type IndexedBotRecord = BotRecord & {
+  game_slot: number;
+};
+
 let chooseName = roundNames([]);
+let names_loaded = false;
 
 // Names are immutable after import. Never load them in the bet transaction.
 export const warmBotNames = async () => {
-  chooseName = roundNames(await prisma.gameBotName.findMany({ orderBy: { slot: 'asc' } }));
+  const rows = prisma.gameBotName
+    ? await prisma.gameBotName.findMany({ orderBy: { slot: 'asc' } })
+    : [];
+  chooseName = roundNames(rows);
+  names_loaded = rows.length > 0;
 };
 
 let memory_loaded_at = 0;
 // Build the lookups once per refresh. The public identity functions only
 // read them; repeatedly rebuilding two full maps on every tap is unnecessary.
 function indexBots(records: BotRecord[]) {
+  const sorted = [...records].sort(
+    (left, right) =>
+      (left.persona_seed - right.persona_seed) || left.id.localeCompare(right.id),
+  );
+  const usedByGame = new Map<string, Set<number>>();
+  const profiles = new Map<string, IndexedBotRecord>();
+
+  for (const bot of sorted) {
+    let used = usedByGame.get(bot.game_code);
+    if (!used) {
+      used = new Set<number>();
+      usedByGame.set(bot.game_code, used);
+    }
+    const preferred = ((Math.max(1, bot.persona_seed) - 1) % GAME_SLICE_SIZE) + 1;
+    let game_slot = preferred;
+    if (used.has(game_slot)) {
+      for (let step = 1; step <= GAME_SLICE_SIZE; step += 1) {
+        const candidate = ((preferred + step - 1) % GAME_SLICE_SIZE) + 1;
+        if (!used.has(candidate)) {
+          game_slot = candidate;
+          break;
+        }
+      }
+    }
+    used.add(game_slot);
+    profiles.set(bot.id, { ...bot, game_slot });
+  }
+
   return {
     ids: new Set(records.map((bot) => bot.id)),
-    profiles: new Map(records.map((bot) => [
-      bot.id, bot,
-    ])),
+    profiles,
     records,
   };
 }
 let memory = indexBots([]);
 
 const loadActiveBots = async () => {
+  if (!names_loaded && prisma.gameBotName) {
+    await warmBotNames();
+  }
   const now = Date.now();
   if (now - memory_loaded_at < CACHE_TTL_SECONDS * 1000 && memory.records.length > 0) {
     return memory;
@@ -75,7 +113,7 @@ const loadActiveBots = async () => {
       const profile_entries = Object.fromEntries(
         bots.map((bot) => [
           bot.id,
-          JSON.stringify(publicIdentity(bot.id, bot)),
+          JSON.stringify(publicIdentity(bot.id, memory.profiles.get(bot.id))),
         ]),
       );
       await redisClient.hSet(BOT_PROFILE_CACHE_KEY, profile_entries);
@@ -118,11 +156,11 @@ export type GamePublicIdentity = {
 };
 
 function publicIdentity(
-  userId: string, bot?: BotRecord, roundId?: string, firstBet?: Date,
+  userId: string, bot?: IndexedBotRecord, roundId?: string, firstBet?: Date,
 ): GamePublicIdentity {
   if (!bot) return { display_name: `Player ${userId.slice(-6)}`, avatar_url: null };
-  const name = roundId && chooseName(roundId, bot.persona_seed, firstBet);
-  return { display_name: '[BOT] ' + (name || bot.display_name), avatar_url: bot.avatar_url };
+  const name = roundId && chooseName(roundId, bot.game_slot, firstBet, bot.game_code);
+  return { display_name: name || bot.display_name, avatar_url: bot.avatar_url };
 }
 
 export const resolveGameIdentity = async (user_id: string): Promise<GamePublicIdentity> => {

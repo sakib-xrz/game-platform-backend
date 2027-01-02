@@ -93,7 +93,7 @@ export const getGreedyTopWinnersByRound = async (
   for (const target of unique_targets) {
     winners_by_round.set(
       target.round_id,
-      rankSpecialTopWinners(aggregates_by_round.get(target.round_id) ?? [], target.winners),
+      rankSpecialTopWinners(aggregates_by_round.get(target.round_id) ?? [], target.winners, 3, target.round_id),
     );
   }
 

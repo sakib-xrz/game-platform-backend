@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { parseNames, roundNames } from '@/modules/game-bot/round-names';
+import { BOT_GAME_CODES } from '@/modules/game-bot/bot-name-pools';
+import { GAME_SLICE_SIZE, parseNames, roundNames } from '@/modules/game-bot/round-names';
 
 const rows = Array.from({ length: 500 }, (_, index) => ({
   slot: index + 1, imported_at: new Date(100),
@@ -30,4 +31,32 @@ it('uses each slot exactly once and stays stable across workers, cache churn and
   expect(a('first', 0)).toBeUndefined();
   expect(roundNames([])('first', 1)).toBeUndefined();
   expect(() => roundNames(rows.slice(1))).toThrow('Incomplete');
+});
+
+it('guarantees zero duplicate names across all four games simultaneously', () => {
+  const choose = roundNames(rows);
+  const allChosenAcrossGames = new Set<string>();
+
+  for (const gameCode of BOT_GAME_CODES) {
+    const gameRoundA = Array.from({ length: GAME_SLICE_SIZE }, (_, idx) =>
+      choose(`round-${gameCode}-1`, idx + 1, new Date(200), gameCode)!,
+    );
+    const gameRoundB = Array.from({ length: GAME_SLICE_SIZE }, (_, idx) =>
+      choose(`round-${gameCode}-2`, idx + 1, new Date(200), gameCode)!,
+    );
+
+    // Every slot in this game's 125-name slice is unique within a round, and order changes next round.
+    expect(new Set(gameRoundA).size).toBe(GAME_SLICE_SIZE);
+    expect(gameRoundB).not.toEqual(gameRoundA);
+    expect(new Set(gameRoundB)).toEqual(new Set(gameRoundA));
+
+    // Zero overlap with any other game's simultaneous or historical round.
+    for (const name of gameRoundA) {
+      expect(allChosenAcrossGames.has(name)).toBe(false);
+      allChosenAcrossGames.add(name);
+    }
+  }
+
+  // Together the 4 games cover all 500 names disjointly.
+  expect(allChosenAcrossGames.size).toBe(500);
 });
